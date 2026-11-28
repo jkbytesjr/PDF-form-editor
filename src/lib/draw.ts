@@ -9,10 +9,13 @@ import {
   pushGraphicsState,
   rectangle,
   rgb,
+  LineCapStyle,
 } from "@cantoo/pdf-lib";
 import { displaySize, viewToPdfMatrix } from "./coords";
 import { effectiveValue, selectedOptions } from "./fields";
 import type { Fonts, Run } from "./fonts";
+import { formatDate } from "./formats";
+import { fitImage, shapePath } from "./shapes";
 import type { FormField, PageGeometry, Rect } from "./types";
 
 const PADDING = 2;
@@ -41,8 +44,16 @@ function drawFrame(page: PDFPage, field: FormField, box: Rect, round: boolean) {
   const fill = field.backgroundColor ? color(field.backgroundColor) : undefined;
   const stroke = field.borderColor ? color(field.borderColor) : undefined;
   if (!fill && !stroke) return;
-  const style = { color: fill, borderColor: stroke, borderWidth: stroke ? 1 : 0 };
-  const inset = stroke ? 0.5 : 0;
+  const weight = field.borderWidth ?? 1;
+  const kind = field.borderStyle ?? "solid";
+  const underline = kind === "underline" && !round;
+  const style = {
+    color: fill,
+    borderColor: underline ? undefined : stroke,
+    borderWidth: stroke && !underline ? weight : 0,
+    borderDashArray: kind === "dashed" ? [3, 2] : undefined,
+  };
+  const inset = stroke && !underline ? weight / 2 : 0;
   if (round) {
     page.drawEllipse({
       x: box.x + box.width / 2,
@@ -59,6 +70,23 @@ function drawFrame(page: PDFPage, field: FormField, box: Rect, round: boolean) {
       height: box.height - inset * 2,
       ...style,
     });
+    if (underline && stroke) {
+      const y = box.y + weight / 2;
+      page.drawLine({ start: { x: box.x, y }, end: { x: box.x + box.width, y }, thickness: weight, color: stroke });
+    }
+    if (kind === "beveled" || kind === "inset") {
+      // A second, shaded line inside the border gives the raised or sunken look.
+      const [light, dark] = [rgb(1, 1, 1), rgb(0.5, 0.5, 0.5)];
+      const [upper, lower] = kind === "beveled" ? [light, dark] : [dark, light];
+      const [l, r] = [box.x + weight + 0.5, box.x + box.width - weight - 0.5];
+      const [b, t] = [box.y + weight + 0.5, box.y + box.height - weight - 0.5];
+      const edge = (x1: number, y1: number, x2: number, y2: number, shade: typeof light) =>
+        page.drawLine({ start: { x: x1, y: y1 }, end: { x: x2, y: y2 }, thickness: 1, color: shade });
+      edge(l, b, l, t, upper);
+      edge(l, t, r, t, upper);
+      edge(l, b, r, b, lower);
+      edge(r, b, r, t, lower);
+    }
   }
 }
 
@@ -92,6 +120,7 @@ async function wrap(text: string, size: number, maxWidth: number, measure: (s: s
 
 interface Placed {
   runs: Run[];
+  size?: number;
   /** Offsets from the box's left and bottom edges. */
   x: number;
   y: number;
@@ -109,6 +138,19 @@ export async function layoutText(fonts: Fonts, field: FormField, value: string):
     return PADDING + Math.max(0, shift);
   };
 
+  if (field.autoFit && field.type !== "label") {
+    // Shrink until the single line fits (paragraphs keep their size).
+    if (field.type !== "textarea") {
+      const width = runsWidth(await runsFor(text), size);
+      const fitted = Math.min(size, field.height * 0.7, width > maxWidth ? (size * maxWidth) / width : size);
+      if (fitted < size - 0.01) {
+        const smaller = Math.max(4, fitted);
+        const lines = await layoutText(fonts, { ...field, autoFit: false, fontSize: smaller }, value);
+        return lines.map((line) => ({ ...line, size: smaller }));
+      }
+    }
+  }
+
   if (field.comb && field.maxLength) {
     const cell = field.width / field.maxLength;
     const chars = [...text.replace(/\n/g, " ")].slice(0, field.maxLength);
@@ -120,7 +162,7 @@ export async function layoutText(fonts: Fonts, field: FormField, value: string):
     );
   }
 
-  const multiline = field.type === "textarea" || field.type === "label";
+  const multiline = field.type === "textarea" || field.type === "label" || field.type === "table";
   const lines = multiline
     ? await wrap(text, size, maxWidth, async (s) => runsWidth(await runsFor(s), size))
     : [text.replace(/\n/g, " ")];
@@ -134,11 +176,22 @@ export async function layoutText(fonts: Fonts, field: FormField, value: string):
   );
 }
 
-function containRect(box: Rect, width: number, height: number): Rect {
-  const scale = Math.min(box.width / width, box.height / height);
-  const w = width * scale;
-  const h = height * scale;
-  return { x: box.x + (box.width - w) / 2, y: box.y + (box.height - h) / 2, width: w, height: h };
+/** Draws an SVG shape path whose origin is the box's top-left corner. */
+function drawShape(page: PDFPage, field: FormField, box: Rect) {
+  const kind = field.shape ?? "rectangle";
+  const width = field.borderColor || kind === "line" ? (field.borderWidth ?? 1) : 0;
+  const opacity = field.opacity ?? 1;
+  page.drawSvgPath(shapePath(kind, box.width, box.height, width / 2), {
+    x: box.x,
+    y: box.y + box.height,
+    color: kind !== "line" && field.backgroundColor ? color(field.backgroundColor) : undefined,
+    borderColor: width ? color(field.borderColor ?? "#111111") : undefined,
+    borderWidth: width,
+    borderLineCap: LineCapStyle.Round,
+    borderDashArray: field.borderStyle === "dashed" ? [width * 3, width * 2] : undefined,
+    opacity,
+    borderOpacity: opacity,
+  });
 }
 
 export async function drawFlat(
@@ -160,9 +213,9 @@ export async function drawFlat(
       for (const line of placed) {
         let x = box.x + line.x;
         for (const run of line.runs) {
-          const options = { x, y: box.y + line.y, size: field.fontSize, font: run.font, color: color(field.textColor) };
+          const options = { x, y: box.y + line.y, size: line.size ?? field.fontSize, font: run.font, color: color(field.textColor) };
           page.drawText(run.text, options);
-          x += run.font.widthOfTextAtSize(run.text, field.fontSize);
+          x += run.font.widthOfTextAtSize(run.text, line.size ?? field.fontSize);
         }
       }
     });
@@ -193,16 +246,60 @@ export async function drawFlat(
       }
       break;
     case "signature":
-      // Frame and fill are design aids for the empty box; once signed only the ink is baked.
-      if (value) {
-        const image = await doc.embedPng(value);
-        inViewSpace(page, geometry, field, (box) => {
-          page.drawImage(image, containRect(box, image.width, image.height));
+    case "image":
+    case "picture": {
+      // Frame and fill are design aids for the empty box; once filled only the picture is baked.
+      if (!value) {
+        if (field.type !== "picture") frame();
+        break;
+      }
+      const image = await doc.embedPng(value);
+      inViewSpace(page, geometry, field, (box) => {
+        const at = fitImage(box, image, field.type === "signature" ? {} : field);
+        clipped(box, () =>
+          page.drawImage(image, {
+            x: box.x + at.x,
+            y: box.y + at.y,
+            width: at.width,
+            height: at.height,
+            opacity: field.opacity ?? 1,
+          }),
+        );
+      });
+      break;
+    }
+    case "shape":
+      inViewSpace(page, geometry, field, (box) => drawShape(page, field, box));
+      break;
+    case "table": {
+      const rows = field.rows ?? 1;
+      const columns = field.columns ?? 1;
+      const width = field.width / columns;
+      const height = field.height / rows;
+      const cells = await Promise.all(
+        Array.from({ length: rows * columns }, async (_, i) => {
+          const text = field.cells?.[i] ?? "";
+          const cell: FormField = {
+            ...field,
+            x: field.x + (i % columns) * width,
+            y: field.y + Math.floor(i / columns) * height,
+            width,
+            height,
+          };
+          return { cell, placed: text ? await layoutText(fonts, cell, text) : [] };
+        }),
+      );
+      inViewSpace(page, geometry, field, (box) => drawFrame(page, { ...field, borderColor: null }, box, false));
+      for (const { cell, placed } of cells) {
+        inViewSpace(page, geometry, cell, (box) => {
+          if (field.borderColor) {
+            page.drawRectangle({ ...box, borderColor: color(field.borderColor), borderWidth: field.borderWidth ?? 1 });
+          }
+          write(box, placed);
         });
-      } else {
-        frame();
       }
       break;
+    }
     case "listbox": {
       frame();
       const chosen = new Set(selectedOptions(value));
@@ -235,8 +332,20 @@ export async function drawFlat(
     default: {
       frame();
       if (!value) break;
-      const placed = await layoutText(fonts, field, value);
-      inViewSpace(page, geometry, field, (box) => write(box, placed));
+      const text = field.type === "date" ? formatDate(value, field.format?.pattern) : value;
+      const placed = await layoutText(fonts, field, text);
+      inViewSpace(page, geometry, field, (box) => {
+        write(box, placed);
+        if (field.type !== "link") return;
+        for (const line of placed) {
+          page.drawLine({
+            start: { x: box.x + line.x, y: box.y + line.y - 1.5 },
+            end: { x: box.x + line.x + runsWidth(line.runs, field.fontSize), y: box.y + line.y - 1.5 },
+            thickness: 0.7,
+            color: color(field.textColor),
+          });
+        }
+      });
     }
   }
 }

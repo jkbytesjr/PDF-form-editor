@@ -69,11 +69,12 @@ export function setChoiceValue(
 
 const SIGNATURE_KEY = "PFESignature";
 
-/** What is needed to turn a signed image button back into a signature field. */
+/** What is needed to turn an image button back into a signature or image field. */
 export type SignatureMemo = Pick<
   FormField,
   "defaultValue" | "required" | "readOnly" | "borderColor" | "backgroundColor" | "textColor" | "placeholder" | "name"
->;
+> &
+  Pick<FormField, "scaleWhen" | "lockAspect"> & { kind?: "signature" | "image" };
 
 export function writeSignatureMemo(doc: PDFDocument, widget: PDFDict, memo: SignatureMemo) {
   // Hex keeps the stream pure ASCII, whatever the field name contains.
@@ -96,9 +97,15 @@ function checkMemo(raw: unknown): SignatureMemo | null {
   const memo = (typeof raw === "object" && raw !== null ? raw : {}) as Record<string, unknown>;
   const text = (v: unknown) => (typeof v === "string" ? v : "");
   const hex = <T>(v: unknown, fallback: T) => (typeof v === "string" && /^#[0-9a-f]{6}$/i.test(v) ? v : fallback);
+  const kind = memo.kind === "image" ? "image" : "signature";
   const image = text(memo.defaultValue);
-  if (!image.startsWith("data:image/png;base64,")) return null;
+  // Only an image field may be remembered while still empty.
+  if (!image.startsWith("data:image/png;base64,") && !(kind === "image" && image === "")) return null;
+  const scales = ["always", "never", "bigger", "smaller"];
   return {
+    kind,
+    scaleWhen: scales.includes(memo.scaleWhen as string) ? (memo.scaleWhen as SignatureMemo["scaleWhen"]) : undefined,
+    lockAspect: memo.lockAspect === false ? false : undefined,
     defaultValue: image,
     name: text(memo.name) || "signature",
     placeholder: text(memo.placeholder),

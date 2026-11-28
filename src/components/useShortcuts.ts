@@ -34,7 +34,11 @@ export function useShortcuts() {
       // Arrows still belong to a focused slider, checkbox or colour input.
       if (state.mode !== "design" || target.closest("input")) return;
 
-      if (key === "escape") {
+      if (command && key === "k") {
+        event.preventDefault();
+        state.setRibbon("insert");
+        state.setActiveTool({ id: "link", type: "link", label: "Hyperlink" });
+      } else if (key === "escape") {
         state.setActiveTool(null);
       } else if ((key === "delete" || key === "backspace") && state.selectedIds.length) {
         event.preventDefault();

@@ -32,6 +32,10 @@ const FALLBACKS: Fallback[] = [
   { file: "NotoSansDevanagari.ttf", shaped: true, matches: /\p{Script=Devanagari}/u },
   { file: "NotoEmoji.ttf", matches: /[\p{Extended_Pictographic}\p{Regional_Indicator}]/u },
   { file: "NotoSans.ttf", matches: /[^]/u },
+  // Arrows, operators and dingbats the text font lacks.
+  { file: "NotoSansMath.ttf", matches: /[\p{S}\p{P}]/u },
+  { file: "NotoSansSymbols2.ttf", matches: /[\p{S}\p{P}]/u },
+  { file: "NotoEmoji.ttf", matches: /[\p{S}\p{P}]/u },
 ];
 
 /** Emoji joiners and variation selectors have no use in a monochrome font. */
@@ -191,6 +195,6 @@ export class Fonts {
     // Nothing covers them. An embedded font shows a blank box where the
     // standard one would abort the export.
     if (!this.load) throw new Error(`"${fieldName}" needs a Unicode font, but none could be loaded.`);
-    return this.use((await this.fallback(FALLBACKS[FALLBACKS.length - 1], false)).font);
+    return this.use((await this.fallback(FALLBACKS.find((f) => f.file === "NotoSans.ttf")!, false)).font);
   }
 }

@@ -70,7 +70,7 @@ export default function Workspace({ pdf }: { pdf: PDFDocumentProxy | null }) {
     <main className="relative flex min-w-0 flex-1 flex-col">
       {activeTool && (
         <p className="pointer-events-none absolute left-1/2 top-3 z-30 -translate-x-1/2 whitespace-nowrap rounded-full bg-indigo-600 px-3 py-1 text-xs text-white shadow">
-          Click a page to place the field. Esc cancels.
+          Click or drag on a page to place the {activeTool.label.toLowerCase()}. Esc cancels.
         </p>
       )}
       <div ref={scroller} data-scroller onScroll={onScroll} className="flex-1 overflow-auto">

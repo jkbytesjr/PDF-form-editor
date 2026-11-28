@@ -1,7 +1,8 @@
 // Browser-only workflows that tie the store to the PDF libraries.
 import { useFormStore } from "@/store/useFormStore";
 import { blankGeometry, createBlankPdf, type PageSizeName } from "./blank";
-import { createId, makeField, uniqueName } from "./fields";
+import { createId, isStatic, makeField, uniqueName } from "./fields";
+import { pickImage } from "./images";
 import { baseName, downloadFile } from "./files";
 import { parseProject, serializeProject } from "./project";
 import type { FormField, PageGeometry } from "./types";
@@ -125,7 +126,7 @@ export async function exportPdf(kind: "interactive" | "flattened", password?: st
     downloadFile(bytes, `${baseName(document.fileName)}-${suffix}.pdf`, "application/pdf");
     markSaved();
     warnings.forEach((w) => notify("warning", w));
-    const empty = fields.filter((f) => f.required && !(f.value ?? f.defaultValue));
+    const empty = fields.filter((f) => !isStatic(f) && f.required && !(f.value ?? f.defaultValue));
     if (kind === "flattened" && empty.length) {
       // Radio groups count once, and only if no button in the group is chosen.
       const missing = new Set(
@@ -206,4 +207,69 @@ export async function detectFlatFields() {
   } catch (error) {
     notify("error", `Detection failed: ${message(error)}`);
   }
+}
+
+export async function addBlankPage(where: "before" | "after") {
+  const { document, fields, currentPage, notify, replaceDocument } = useFormStore.getState();
+  if (!document) return;
+  try {
+    const { insertBlankPage } = await import("./pages");
+    const at = where === "before" ? currentPage : currentPage + 1;
+    const next = await insertBlankPage(document, fields, at, currentPage);
+    // Ignore the result if something else changed the form meanwhile.
+    const now = useFormStore.getState();
+    if (now.document !== document || now.fields !== fields) return;
+    replaceDocument(next.document, next.fields);
+  } catch (error) {
+    notify("error", message(error));
+  }
+}
+
+/** Fills an image field (or replaces a picture) with a file the user chooses. */
+export async function chooseImage(id: string) {
+  const { notify } = useFormStore.getState();
+  try {
+    const picked = await pickImage();
+    if (!picked) return;
+    const { mode, setValue, setDefaultValue } = useFormStore.getState();
+    if (mode === "fill") setValue(id, picked.dataUrl);
+    else setDefaultValue(id, picked.dataUrl);
+  } catch (error) {
+    notify("error", message(error));
+  }
+}
+
+/** Arms the picture tool with a chosen file; the next click places it. */
+export async function insertPicture() {
+  const { notify } = useFormStore.getState();
+  try {
+    const picked = await pickImage();
+    if (!picked) return;
+    // At most 240 points wide or tall to start with.
+    const scale = Math.min(1, 240 / Math.max(picked.width, picked.height));
+    useFormStore.getState().setActiveTool({
+      id: "picture",
+      type: "picture",
+      label: "Image",
+      patch: { defaultValue: picked.dataUrl, width: picked.width * scale, height: picked.height * scale },
+    });
+  } catch (error) {
+    notify("error", message(error));
+  }
+}
+
+/** Moves to the previous or next fillable field in reading order. */
+export function stepField(direction: 1 | -1) {
+  const { fields, selectedIds, mode, select } = useFormStore.getState();
+  const order = fields
+    .filter((f) => !isStatic(f))
+    .sort((a, b) => a.page - b.page || a.y - b.y || a.x - b.x);
+  if (!order.length) return;
+  const focused = window.document.activeElement?.closest<HTMLElement>("[data-id]")?.dataset.id;
+  const from = order.findIndex((f) => f.id === (focused ?? selectedIds[0]));
+  const next = order[from < 0 ? (direction > 0 ? 0 : order.length - 1) : (from + direction + order.length) % order.length];
+  select([next.id]);
+  const element = window.document.querySelector<HTMLElement>(`[data-id="${next.id}"]`);
+  element?.scrollIntoView({ block: "center", inline: "nearest" });
+  if (mode === "fill") element?.querySelector<HTMLElement>("input, textarea, select, button")?.focus();
 }

@@ -1,15 +1,21 @@
+import { DEFAULT_DATE_PATTERN } from "./formats";
 import type { FieldType, FormField } from "./types";
 
 export const FIELD_LABELS: Record<FieldType, string> = {
-  text: "Text input",
-  textarea: "Multi-line text",
+  text: "Text field",
+  textarea: "Multi-line text field",
   checkbox: "Checkbox",
-  radio: "Radio group",
+  radio: "Radio button",
   dropdown: "Dropdown",
   listbox: "List box",
   signature: "Signature",
-  date: "Date",
-  label: "Static text",
+  date: "Date and time",
+  image: "Image field",
+  label: "Text box",
+  picture: "Image",
+  shape: "Shape",
+  link: "Hyperlink",
+  table: "Table",
 };
 
 export const DEFAULT_SIZES: Record<FieldType, { width: number; height: number }> = {
@@ -21,8 +27,18 @@ export const DEFAULT_SIZES: Record<FieldType, { width: number; height: number }>
   listbox: { width: 160, height: 64 },
   signature: { width: 180, height: 56 },
   date: { width: 120, height: 24 },
+  image: { width: 140, height: 110 },
   label: { width: 140, height: 20 },
+  picture: { width: 160, height: 120 },
+  shape: { width: 120, height: 80 },
+  link: { width: 140, height: 18 },
+  table: { width: 360, height: 90 },
 };
+
+const STATIC: ReadonlySet<FieldType> = new Set(["label", "picture", "shape", "link", "table"]);
+
+/** Page content (text, pictures, shapes...) as opposed to a fillable field. */
+export const isStatic = (field: { type: FieldType }) => STATIC.has(field.type);
 
 export function createId(): string {
   return `f_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 8)}`;
@@ -37,7 +53,7 @@ export function uniqueName(base: string, taken: Iterable<string>): string {
 }
 
 export function makeField(type: FieldType, patch: Partial<FormField> = {}): FormField {
-  const isLabel = type === "label";
+  const plain = isStatic({ type }) && type !== "shape" && type !== "table";
   return {
     id: createId(),
     type,
@@ -46,18 +62,22 @@ export function makeField(type: FieldType, patch: Partial<FormField> = {}): Form
     y: 0,
     ...DEFAULT_SIZES[type],
     name: `${type}_1`,
-    defaultValue: isLabel ? "Label" : "",
+    defaultValue: type === "label" ? "Text" : type === "link" ? "Link" : "",
     placeholder: "",
     required: false,
     readOnly: false,
     fontFamily: "Helvetica",
-    fontSize: 12,
-    textColor: "#111111",
-    borderColor: isLabel ? null : "#6b7280",
-    backgroundColor: isLabel ? null : "#ffffff",
+    fontSize: type === "table" ? 10 : 12,
+    textColor: type === "link" ? "#1d4ed8" : "#111111",
+    borderColor: plain ? null : "#6b7280",
+    backgroundColor: plain || type === "shape" || type === "table" ? null : "#ffffff",
     align: "left",
     options: type === "dropdown" || type === "listbox" ? ["Option 1", "Option 2", "Option 3"] : [],
     exportValue: type === "radio" ? "Choice 1" : "Yes",
+    ...(type === "date" && { format: { kind: "date" as const, pattern: DEFAULT_DATE_PATTERN } }),
+    ...(type === "shape" && { shape: "rectangle" as const }),
+    ...(type === "link" && { url: "https://" }),
+    ...(type === "table" && { rows: 3, columns: 3, cells: Array<string>(9).fill("") }),
     ...patch,
   };
 }
@@ -101,7 +121,7 @@ export function applyValue(
   };
   return fields.map((f) => {
     if (f.id === id) return write(f, next);
-    if (!sameField(f, source) || f.type === "label") return f;
+    if (!sameField(f, source) || isStatic(f)) return f;
     if (f.type === "radio") return next === "on" ? write(f, "") : f;
     return write(f, next);
   });

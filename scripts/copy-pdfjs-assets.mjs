@@ -27,6 +27,8 @@ const FONTS = {
   "noto-sans-hebrew": "NotoSansHebrew",
   "noto-sans-thai": "NotoSansThai",
   "noto-sans-devanagari": "NotoSansDevanagari",
+  "noto-sans-math": "NotoSansMath",
+  "noto-sans-symbols-2": "NotoSansSymbols2",
 };
 const fonts = join(root, "public", "fonts");
 rmSync(fonts, { recursive: true, force: true });

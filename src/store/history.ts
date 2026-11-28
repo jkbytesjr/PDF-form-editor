@@ -20,31 +20,33 @@ export type HistorySet<S> = (
 ) => void;
 
 /**
- * Zustand middleware: records the previous value of `key` whenever a change made
- * through `set` replaces it. Other state (selection, zoom, ...) is not tracked.
+ * Zustand middleware: records the previous values of `keys` whenever a change
+ * made through `set` replaces one. Other state (selection, zoom, ...) is not tracked.
  */
-export function withHistory<K extends string, T, S extends HistorySlice<T> & Record<K, T>>(
-  key: K,
-  config: (set: HistorySet<S>, get: () => S) => Omit<S, keyof HistorySlice<T>>,
+export function withHistory<K extends string, S extends HistorySlice<Pick<S, K & keyof S>> & Record<K, unknown>>(
+  keys: readonly (K & keyof S)[],
+  config: (set: HistorySet<S>, get: () => S) => Omit<S, keyof HistorySlice<Pick<S, K & keyof S>>>,
 ): StateCreator<S> {
+  type T = Pick<S, K & keyof S>;
   return (rawSet, get) => {
-    let transactionStart: { value: T } | null = null;
+    let transactionStart: T | null = null;
     let last: { id: string; at: number } | null = null;
 
-    const apply = (patch: Partial<HistorySlice<T> & Record<K, T>>) => rawSet(patch as unknown as Partial<S>);
-    const record = (previous: T) =>
-      apply({ past: [...get().past.slice(1 - LIMIT), previous], future: [] } as Partial<HistorySlice<T> & Record<K, T>>);
+    const snapshot = () => Object.fromEntries(keys.map((k) => [k, get()[k]])) as T;
+    const changed = (before: T) => keys.some((k) => !Object.is(before[k], get()[k]));
+    const apply = (patch: object) => rawSet(patch as Partial<S>);
+    const record = (previous: T) => apply({ past: [...get().past.slice(1 - LIMIT), previous], future: [] });
 
     const set: HistorySet<S> = (partial, options) => {
-      const before = get()[key] as T;
+      const before = snapshot();
       rawSet(partial as Partial<S>);
-      if (Object.is(before, get()[key]) || transactionStart) return;
+      if (!changed(before) || transactionStart) return;
       const now = Date.now();
       const id = options?.coalesce;
       const merge = !!id && last?.id === id && now - last.at < COALESCE_MS;
       last = id ? { id, at: now } : null;
       if (!merge) record(before);
-      else if (get().future.length) apply({ future: [] } as Partial<HistorySlice<T> & Record<K, T>>);
+      else if (get().future.length) apply({ future: [] });
     };
 
     const step = (from: "past" | "future") => {
@@ -52,12 +54,8 @@ export function withHistory<K extends string, T, S extends HistorySlice<T> & Rec
       const stack = state[from];
       if (!stack.length || transactionStart) return;
       last = null;
-      const current = state[key] as T;
-      apply({
-        [key]: stack[stack.length - 1],
-        [from]: stack.slice(0, -1),
-        [from === "past" ? "future" : "past"]: [...state[from === "past" ? "future" : "past"], current],
-      } as unknown as Partial<HistorySlice<T> & Record<K, T>>);
+      const to = from === "past" ? "future" : "past";
+      apply({ ...stack[stack.length - 1], [from]: stack.slice(0, -1), [to]: [...state[to], snapshot()] });
     };
 
     const history: HistorySlice<T> = {
@@ -66,18 +64,18 @@ export function withHistory<K extends string, T, S extends HistorySlice<T> & Rec
       undo: () => step("past"),
       redo: () => step("future"),
       beginTransaction() {
-        transactionStart ??= { value: get()[key] as T };
+        transactionStart ??= snapshot();
       },
       endTransaction() {
         const start = transactionStart;
         transactionStart = null;
         last = null;
-        if (start && !Object.is(start.value, get()[key])) record(start.value);
+        if (start && changed(start)) record(start);
       },
       clearHistory() {
         transactionStart = null;
         last = null;
-        apply({ past: [], future: [] } as Partial<HistorySlice<T> & Record<K, T>>);
+        apply({ past: [], future: [] });
       },
     };
 

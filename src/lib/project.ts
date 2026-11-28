@@ -22,7 +22,7 @@ export function serializeProject(pages: PageGeometry[], fields: FormField[], { a
   return JSON.stringify({ format: FORMAT, version: VERSION, pages, fields: clean }, null, 2);
 }
 
-const TYPES: FieldType[] = ["text", "textarea", "checkbox", "radio", "dropdown", "listbox", "signature", "date", "label"];
+const TYPES: FieldType[] = ["text", "textarea", "checkbox", "radio", "dropdown", "listbox", "signature", "date", "image", "label", "picture", "shape", "link", "table"];
 const FONTS: FontFamily[] = ["Helvetica", "Times", "Courier"];
 const ALIGNS: TextAlign[] = ["left", "center", "right"];
 const HEX = /^#[0-9a-f]{6}$/i;
@@ -47,6 +47,42 @@ function parsePage(raw: unknown): PageGeometry {
   return { viewBox: [x0, y0, x1, y1], rotation };
 }
 
+const FORMATS = ["number", "percent", "date", "time", "email", "zip", "zip4", "ssn", "mask", "regex"];
+const SHAPES = ["rectangle", "rounded", "ellipse", "line", "arrow", "triangle", "diamond", "star"];
+const BORDER_STYLES = ["solid", "dashed", "underline", "beveled", "inset"];
+const SCALES = ["always", "never", "bigger", "smaller"];
+
+/** The optional, type specific properties; each one is checked. */
+function parseExtras(raw: Record<string, unknown>): Partial<FormField> {
+  const out: Record<string, unknown> = {};
+  const format = isRecord(raw.format) ? raw.format : null;
+  if (format && FORMATS.includes(format.kind as string)) {
+    out.format = {
+      kind: format.kind,
+      ...(typeof format.pattern === "string" && { pattern: format.pattern.slice(0, 200) }),
+      ...(typeof format.decimals === "number" && { decimals: Math.min(10, Math.max(0, Math.floor(format.decimals))) }),
+    };
+  }
+  const flag = (k: string) => typeof raw[k] === "boolean" && (out[k] = raw[k]);
+  ["autoFit", "scroll", "editable", "commitOnSelect", "lockAspect"].forEach(flag);
+  const oneOf = (k: string, list: string[]) => list.includes(raw[k] as string) && (out[k] = raw[k]);
+  oneOf("shape", SHAPES);
+  oneOf("borderStyle", BORDER_STYLES);
+  oneOf("scaleWhen", SCALES);
+  const bounded = (k: string, min: number, max: number) => {
+    const n = num(raw[k], NaN);
+    if (!Number.isNaN(n)) out[k] = Math.min(max, Math.max(min, n));
+  };
+  bounded("borderWidth", 0.25, 12);
+  bounded("opacity", 0.05, 1);
+  bounded("rows", 1, 50);
+  bounded("columns", 1, 20);
+  if (typeof raw.tip === "string") out.tip = raw.tip;
+  if (typeof raw.url === "string") out.url = raw.url.slice(0, 2000);
+  if (Array.isArray(raw.cells)) out.cells = raw.cells.slice(0, 1000).map((c) => str(c, ""));
+  return out as Partial<FormField>;
+}
+
 function parseField(raw: unknown): FormField {
   if (!isRecord(raw) || !TYPES.includes(raw.type as FieldType)) {
     throw new Error("The project file contains an unknown field type.");
@@ -56,7 +92,7 @@ function parseField(raw: unknown): FormField {
   let defaultValue = str(raw.defaultValue, base.defaultValue);
   let value = typeof raw.value === "string" ? raw.value : undefined;
   // Only inline PNGs, so a template can never make the page load a remote URL.
-  if (type === "signature") {
+  if (type === "signature" || type === "image" || type === "picture") {
     const inline = (v: string) => v.startsWith("data:image/png;base64,");
     if (!inline(defaultValue)) defaultValue = "";
     if (value !== undefined && !inline(value)) value = "";
@@ -85,6 +121,7 @@ function parseField(raw: unknown): FormField {
     options: strings(raw.options) ?? base.options,
     optionValues: strings(raw.optionValues),
     ...(value !== undefined && { value }),
+    ...parseExtras(raw),
     comb: raw.comb === true || undefined,
     multiSelect: raw.multiSelect === true || undefined,
     ...(calc &&

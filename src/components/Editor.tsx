@@ -6,6 +6,7 @@ import { useFormStore } from "@/store/useFormStore";
 import Header, { type Drawer } from "./Header";
 import Inspector from "./Inspector";
 import Notices from "./Notices";
+import Ribbon from "./Ribbon";
 import PasswordDialog from "./PasswordDialog";
 import Sidebar from "./Sidebar";
 import SignatureModal from "./SignatureModal";
@@ -65,6 +66,7 @@ export default function Editor() {
       }}
     >
       <Header drawer={drawer} onDrawer={setDrawer} />
+      <Ribbon />
       <div className="relative flex min-h-0 flex-1">
         <Sidebar pdf={pdf} className={`left-0 ${side("fields")}`} />
         <Workspace pdf={pdf} />

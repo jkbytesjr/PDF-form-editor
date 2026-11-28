@@ -25,8 +25,18 @@ To host below a domain root, build with `NEXT_PUBLIC_BASE_PATH=/folder`.
   for the password.
 - **Detect fields** suggests fields for forms that have none, from the lines,
   boxes and blanks printed on the page.
-- Design mode: nine field types, snapping, multi-select, align and distribute,
-  resize, undo/redo, copy/paste.
+- A toolbar modelled on the ONLYOFFICE PDF editor:
+  - **Forms:** text, combo box, dropdown, list box, checkbox, radio button,
+    image, signature, email, phone, date, ZIP and card fields; clear all,
+    highlight, previous/next.
+  - **Insert:** hand and select tools, blank page, table, text box, image,
+    shapes, hyperlink and symbol.
+- Click to place at the default size, or drag to draw it. Double-click a text
+  box or table to type in it.
+- Field settings: formats and masks, auto-fit, multiline, scrolling, character
+  limit, comb, border thickness and style, tip, required, read only.
+- Design mode also has snapping, multi-select, align and distribute, resize,
+  undo/redo and copy/paste.
 - Fill mode: type, tick, choose and sign on the page. Sum, product, average,
   minimum and maximum fields calculate as you type.
 - Export a fillable or flattened PDF, or save the layout as JSON (optionally with
@@ -70,6 +80,13 @@ appended to.
   Devanagari. Emoji are monochrome.
 - Chinese or Korean text adds several megabytes to a fillable export.
 - Drawn and typed signatures are images, not cryptographic signatures.
+- Not included from ONLYOFFICE: complex fields, recipients/roles, Text Art,
+  equations, SmartArt, charts and rotating objects.
+- Inserted objects become ordinary page content on export, so they cannot be
+  moved after re-opening the file. Keep the template JSON to edit them again.
+- Pages can be added but not removed or reordered, and not to signed PDFs.
+- Format rules are enforced by viewers that run form scripts; this editor flags
+  invalid values but still lets you export them.
 - Detection is a heuristic: check its suggestions. It misses very short lines
   and character cells, and cannot read scanned pages.
 

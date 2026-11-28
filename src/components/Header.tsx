@@ -101,7 +101,7 @@ export default function Header({ drawer, onDrawer }: { drawer: Drawer; onDrawer:
             key={which}
             type="button"
             className={`${button} lg:hidden`}
-            aria-label={which === "fields" ? "Fields and pages" : "Field properties"}
+            aria-label={which === "fields" ? "Pages" : "Field properties"}
             aria-pressed={drawer === which}
             onClick={() => onDrawer(drawer === which ? null : which)}
           >

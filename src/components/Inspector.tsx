@@ -18,9 +18,11 @@ import { useShallow } from "zustand/react/shallow";
 import type { Arrangement } from "@/lib/arrange";
 import { displaySize } from "@/lib/coords";
 import { CALCULATION_LABELS } from "@/lib/calc";
-import { FIELD_LABELS, sameField, selectedOptions } from "@/lib/fields";
-import type { CalculationOp, FontFamily, FormField, TextAlign } from "@/lib/types";
+import { FIELD_LABELS, isStatic, sameField } from "@/lib/fields";
+import type { BorderStyle, CalculationOp, FontFamily, FormField, TextAlign } from "@/lib/types";
 import { useFormStore } from "@/store/useFormStore";
+import { listSelection } from "./FieldContent";
+import TypeSettings from "./TypeSettings";
 import { button, heading, input, panel } from "./ui";
 
 function Row({ label, children }: { label: string; children: (id: string) => ReactNode }) {
@@ -102,42 +104,6 @@ function ColorRow({
   );
 }
 
-const optionLine = (label: string, value = label) => (value === label ? label : `${label} | ${value}`);
-
-/** One option per line, "Label | value" when the submitted value differs. */
-function Options({ id, field }: { id: string; field: FormField }) {
-  const [draft, setDraft] = useState<string | null>(null);
-  return (
-    <textarea
-      id={id}
-      rows={4}
-      className={input}
-      value={draft ?? field.options.map((o, i) => optionLine(o, field.optionValues?.[i])).join("\n")}
-      onChange={(e) => {
-        setDraft(e.target.value);
-        const parsed = e.target.value
-          .split("\n")
-          .map((line) => {
-            const [label, ...rest] = line.split(" | ");
-            return { label: label.trim(), value: rest.join(" | ").trim() || label.trim() };
-          })
-          .filter((o) => o.label);
-        const options = parsed.map((o) => o.label);
-        const optionValues = parsed.some((o) => o.value !== o.label) ? parsed.map((o) => o.value) : undefined;
-        useFormStore.getState().updateFields([field.id], { options, optionValues }, `options:${field.id}`);
-      }}
-      onBlur={() => {
-        setDraft(null);
-        // Drop defaults that are no longer among the options.
-        const kept = selectedOptions(field.defaultValue).filter((v) => field.options.includes(v)).join("\n");
-        if (kept !== field.defaultValue) {
-          useFormStore.getState().setDefaultValue(field.id, kept, `options:${field.id}`);
-        }
-      }}
-    />
-  );
-}
-
 function DefaultValue({ id, field }: { id: string; field: FormField }) {
   const set = (value: string, coalesce?: string) =>
     useFormStore.getState().setDefaultValue(field.id, value, coalesce);
@@ -174,7 +140,7 @@ function DefaultValue({ id, field }: { id: string; field: FormField }) {
           className={input}
           multiple={field.multiSelect}
           size={4}
-          value={field.multiSelect ? selectedOptions(field.defaultValue) : field.defaultValue}
+          {...listSelection(field, field.defaultValue)}
           onChange={(e) => set([...e.target.selectedOptions].map((o) => o.value).join("\n"))}
         >
           {field.options.map((o, i) => (
@@ -254,7 +220,7 @@ function Properties({ fields }: { fields: FormField[] }) {
   };
 
   const size = single && pages[single.page] ? displaySize(pages[single.page]) : null;
-  const hasText = fields.some((f) => !["checkbox", "radio", "signature"].includes(f.type));
+  const hasText = fields.some((f) => !["checkbox", "radio", "signature", "image", "picture", "shape"].includes(f.type));
   const key = single?.id ?? ids.join();
 
   return (
@@ -275,12 +241,12 @@ function Properties({ fields }: { fields: FormField[] }) {
 
       {single && (
         <section className="space-y-2">
-          <Row label={single.type === "radio" ? "Group name" : "Field name"}>
+          <Row label={single.type === "radio" ? "Group name" : isStatic(single) ? "Name" : "Field name"}>
             {(id) => (
               <Draft id={id} key={key} value={single.name} onCommit={single.type === "radio" ? renameGroup : rename} />
             )}
           </Row>
-          {linked > 1 && single.type !== "radio" && single.type !== "label" && (
+          {linked > 1 && single.type !== "radio" && !isStatic(single) && (
             <p className="text-[11px] text-amber-600 dark:text-amber-400">
               {linked} fields share this name, so they share one value.
             </p>
@@ -302,56 +268,7 @@ function Properties({ fields }: { fields: FormField[] }) {
               </button>
             </>
           )}
-          {(single.type === "dropdown" || single.type === "listbox") && (
-            <Row label="Options (one per line)">{(id) => <Options id={id} key={key} field={single} />}</Row>
-          )}
-          {single.type === "listbox" && (
-            <label className="flex items-center gap-1.5 text-xs">
-              <input
-                type="checkbox"
-                checked={!!single.multiSelect}
-                onChange={(e) =>
-                  update(
-                    {
-                      multiSelect: e.target.checked || undefined,
-                      ...(!e.target.checked && { defaultValue: selectedOptions(single.defaultValue)[0] ?? "" }),
-                    },
-                    "multi",
-                  )
-                }
-              />
-              Allow several choices
-            </label>
-          )}
-          {(single.type === "text" || single.type === "textarea") && (
-            <div className="grid grid-cols-[1fr_auto] items-end gap-2">
-              <Row label="Max length">
-                {(id) => (
-                  <Draft
-                    id={id}
-                    key={key}
-                    type="number"
-                    value={single.maxLength ? String(single.maxLength) : ""}
-                    onCommit={(v) => {
-                      const n = Math.floor(Number(v));
-                      update(n > 0 ? { maxLength: n } : { maxLength: undefined, comb: undefined }, "maxLength");
-                    }}
-                  />
-                )}
-              </Row>
-              {single.type === "text" && (
-                <label className="flex items-center gap-1.5 pb-1.5 text-xs" title="One character per box">
-                  <input
-                    type="checkbox"
-                    disabled={!single.maxLength}
-                    checked={!!single.comb}
-                    onChange={(e) => update({ comb: e.target.checked || undefined }, "comb")}
-                  />
-                  Comb
-                </label>
-              )}
-            </div>
-          )}
+          <TypeSettings field={single} update={update} />
           {single.type === "text" && (
             <>
               <Row label="Calculate">
@@ -401,11 +318,26 @@ function Properties({ fields }: { fields: FormField[] }) {
               )}
             </>
           )}
-          <Row label={single.type === "label" ? "Text" : "Default value"}>
-            {(id) => <DefaultValue id={id} field={single} />}
-          </Row>
-          {["text", "textarea", "dropdown", "listbox", "date", "signature"].includes(single.type) && (
-            <Row label="Placeholder / tooltip">
+          {!["picture", "shape", "table", "image"].includes(single.type) && (
+            <Row label={single.type === "label" || single.type === "link" ? "Text" : "Default value"}>
+              {(id) => <DefaultValue id={id} field={single} />}
+            </Row>
+          )}
+          {!isStatic(single) && (
+            <Row label="Tip">
+              {(id) => (
+                <input
+                  id={id}
+                  className={input}
+                  title="Shown when the pointer rests on the field"
+                  value={single.tip ?? ""}
+                  onChange={(e) => update({ tip: e.target.value || undefined }, "tip")}
+                />
+              )}
+            </Row>
+          )}
+          {["text", "textarea", "dropdown", "listbox", "date", "signature", "image"].includes(single.type) && (
+            <Row label="Placeholder">
               {(id) => (
                 <input
                   id={id}
@@ -440,7 +372,7 @@ function Properties({ fields }: { fields: FormField[] }) {
         </section>
       )}
 
-      {fields.some((f) => f.type !== "label") && (
+      {fields.some((f) => !isStatic(f)) && (
         <section className="flex gap-4 text-xs">
           {(["required", "readOnly"] as const).map((flag) => (
             <label key={flag} className="flex items-center gap-1.5">
@@ -511,7 +443,56 @@ function Properties({ fields }: { fields: FormField[] }) {
           </>
         )}
         <ColorRow label="Text color" value={first.textColor} onChange={(v) => v && update({ textColor: v }, "text")} />
-        <ColorRow label="Border color" optional value={first.borderColor} onChange={(v) => update({ borderColor: v }, "border")} />
+        <ColorRow
+          label={first.type === "shape" ? "Line color" : "Border color"}
+          optional
+          value={first.borderColor}
+          onChange={(v) => update({ borderColor: v }, "border")}
+        />
+        {first.borderColor && (
+          <div className="grid grid-cols-2 gap-2">
+            <Row label={first.type === "shape" ? "Line width" : "Thickness"}>
+              {(id) => (
+                <select id={id} className={input} value={first.borderWidth ?? 1} onChange={(e) => update({ borderWidth: Number(e.target.value) }, "weight")}>
+                  <option value={1}>Thin</option>
+                  <option value={2}>Medium</option>
+                  <option value={3}>Thick</option>
+                  {![1, 2, 3].includes(first.borderWidth ?? 1) && <option value={first.borderWidth}>{first.borderWidth} pt</option>}
+                </select>
+              )}
+            </Row>
+            <Row label="Style">
+              {(id) => (
+                <select id={id} className={input} value={first.borderStyle ?? "solid"} onChange={(e) => update({ borderStyle: e.target.value as BorderStyle }, "line")}>
+                  <option value="solid">Solid</option>
+                  <option value="dashed">Dashed</option>
+                  {!isStatic(first) && (
+                    <>
+                      <option value="underline">Underline</option>
+                      <option value="beveled">Beveled</option>
+                      <option value="inset">Inset</option>
+                    </>
+                  )}
+                </select>
+              )}
+            </Row>
+          </div>
+        )}
+        {(first.type === "shape" || first.type === "picture") && (
+          <Row label="Opacity (%)">
+            {(id) => (
+              <input
+                id={id}
+                type="range"
+                min={5}
+                max={100}
+                className="w-full accent-indigo-600"
+                value={Math.round((first.opacity ?? 1) * 100)}
+                onChange={(e) => update({ opacity: Number(e.target.value) / 100 }, "opacity")}
+              />
+            )}
+          </Row>
+        )}
         <ColorRow
           label="Background fill"
           optional

@@ -7,7 +7,38 @@ export type FieldType =
   | "listbox"
   | "signature"
   | "date"
-  | "label";
+  /** A fillable picture box. */
+  | "image"
+  // Everything below is page content rather than a form field.
+  | "label"
+  | "picture"
+  | "shape"
+  | "link"
+  | "table";
+
+export type ShapeKind = "rectangle" | "rounded" | "ellipse" | "line" | "arrow" | "triangle" | "diamond" | "star";
+export type BorderStyle = "solid" | "dashed" | "underline" | "beveled" | "inset";
+export type ScaleWhen = "always" | "never" | "bigger" | "smaller";
+
+export type FormatKind =
+  | "number"
+  | "percent"
+  | "date"
+  | "time"
+  | "email"
+  | "zip"
+  | "zip4"
+  | "ssn"
+  | "mask"
+  | "regex";
+
+export interface FieldFormat {
+  kind: FormatKind;
+  /** Date pattern, input mask or regular expression. */
+  pattern?: string;
+  /** Number and percentage only. */
+  decimals?: number;
+}
 
 export type FontFamily = "Helvetica" | "Times" | "Courier";
 export type TextAlign = "left" | "center" | "right";
@@ -71,6 +102,31 @@ export interface FormField extends Rect {
   optionValues?: string[];
   /** The value is computed from other fields. */
   calculation?: Calculation;
+  format?: FieldFormat;
+  /** Hover text in PDF viewers; the placeholder is used when empty. */
+  tip?: string;
+  /** Shrink the text to fit the field. */
+  autoFit?: boolean;
+  /** Text may scroll past the box (default true). */
+  scroll?: boolean;
+  /** Points; 1 when omitted. */
+  borderWidth?: number;
+  borderStyle?: BorderStyle;
+  /** Combo box: the user may type their own value. */
+  editable?: boolean;
+  commitOnSelect?: boolean;
+  /** Image field fitting. */
+  scaleWhen?: ScaleWhen;
+  lockAspect?: boolean;
+  shape?: ShapeKind;
+  /** 0 to 1, shapes and pictures. */
+  opacity?: number;
+  /** Hyperlink target. */
+  url?: string;
+  rows?: number;
+  columns?: number;
+  /** Table cell texts, row by row. */
+  cells?: string[];
   /** Widget reference in the source PDF, for fields that came from it. */
   origin?: string;
 }

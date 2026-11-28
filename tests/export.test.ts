@@ -92,7 +92,7 @@ describe("export pipelines", () => {
     const out = await exportFlattened(input, sample());
     const { text, widgets } = await textOf(out.bytes);
     expect(widgets).toEqual([]);
-    for (const expected of ["Application", "Ada Lovelace", "line one", "line two", "NZ", "1815-12-10"]) {
+    for (const expected of ["Application", "Ada Lovelace", "line one", "line two", "NZ", "10/12/1815"]) {
       expect(text).toContain(expected);
     }
     expect((await PDFDocument.load(out.bytes)).catalog.has(PDFName.of("AcroForm"))).toBe(false);

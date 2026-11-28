@@ -1,9 +1,10 @@
 import { create } from "zustand";
 import { clampRect, displaySize } from "@/lib/coords";
-import { applyValue, createId, makeField, uniqueName } from "@/lib/fields";
+import { applyValue, createId, isStatic, makeField, uniqueName } from "@/lib/fields";
+import type { Tool } from "@/lib/tools";
 import { arrange, type Arrangement } from "@/lib/arrange";
 import { recalculate } from "@/lib/calc";
-import type { EditorMode, FieldType, FormField, LoadedDocument, Rect } from "@/lib/types";
+import type { EditorMode, FormField, LoadedDocument, Rect } from "@/lib/types";
 import { withHistory, type HistorySlice } from "./history";
 
 export const MIN_ZOOM = 0.5;
@@ -15,7 +16,10 @@ export interface Notice {
   text: string;
 }
 
-export interface FormState extends HistorySlice<FormField[]> {
+type Tracked = { fields: FormField[]; document: LoadedDocument | null };
+export type RibbonTab = "forms" | "insert";
+
+export interface FormState extends HistorySlice<Tracked> {
   document: LoadedDocument | null;
   fields: FormField[];
   /** Field list as of opening / last export or save, to warn before losing work. */
@@ -25,7 +29,12 @@ export interface FormState extends HistorySlice<FormField[]> {
   mode: EditorMode;
   zoom: number;
   currentPage: number;
-  activeTool: FieldType | null;
+  activeTool: Tool | null;
+  /** Hand pans the page; select picks and drags objects. */
+  pointer: "select" | "hand";
+  ribbon: RibbonTab;
+  /** Tint over fillable fields in Fill mode, or null for none. */
+  highlight: string | null;
   signingId: string | null;
   notices: Notice[];
   /** A protected file waiting for its password. */
@@ -43,7 +52,15 @@ export interface FormState extends HistorySlice<FormField[]> {
 
   /** Adds prepared fields (from auto-detection) as one undo step. */
   addFields(fields: FormField[]): void;
-  addField(type: FieldType, page: number, centerX: number, centerY: number): void;
+  /** Places a tool's object centred on a point, or filling a drawn rectangle. */
+  placeTool(tool: Tool, page: number, at: { x: number; y: number } | Rect): void;
+  /** Empties every fillable field. */
+  clearValues(): void;
+  /** Swaps in a document with different pages as one undoable step. */
+  replaceDocument(document: LoadedDocument, fields: FormField[]): void;
+  setPointer(pointer: FormState["pointer"]): void;
+  setRibbon(ribbon: RibbonTab): void;
+  setHighlight(highlight: string | null): void;
   addRadioOption(id: string): void;
   updateFields(ids: string[], patch: Partial<FormField>, coalesce?: string): void;
   setRects(rects: Map<string, Rect>, coalesce?: string): void;
@@ -59,7 +76,7 @@ export interface FormState extends HistorySlice<FormField[]> {
   setMode(mode: EditorMode): void;
   setZoom(zoom: number): void;
   setCurrentPage(page: number): void;
-  setActiveTool(tool: FieldType | null): void;
+  setActiveTool(tool: Tool | null): void;
   openSignature(id: string | null): void;
   notify(kind: Notice["kind"], text: string): void;
   dismissNotice(id: string): void;
@@ -94,7 +111,7 @@ function cloneFields(sources: FormField[], existing: FormField[], page?: number,
 const NO_FIELDS: FormField[] = [];
 
 export const useFormStore = create<FormState>()(
-  withHistory<"fields", FormField[], FormState>("fields", (set, get) => ({
+  withHistory<keyof Tracked, FormState>(["fields", "document"], (set, get) => ({
     document: null,
     fields: NO_FIELDS,
     savedFields: NO_FIELDS,
@@ -104,6 +121,9 @@ export const useFormStore = create<FormState>()(
     zoom: 1,
     currentPage: 0,
     activeTool: null,
+    pointer: "select",
+    ribbon: "forms",
+    highlight: "#c7d2fe",
     signingId: null,
     notices: [],
     locked: null,
@@ -151,31 +171,49 @@ export const useFormStore = create<FormState>()(
       if (!added.length) return;
       set({ fields: [...get().fields, ...added], selectedIds: added.map((f) => f.id), activeTool: null });
     },
-    addField(type, page, centerX, centerY) {
+    placeTool(tool, page, at) {
       const { document, fields } = get();
       if (!document?.pages[page]) return;
-      const name = uniqueName(type === "radio" ? "radio_group" : type, names(fields));
-      const base = makeField(type, { page, name });
+      const { type } = tool;
+      const name = uniqueName(type === "radio" ? "radio_group" : tool.id, names(fields));
+      const base = makeField(type, { ...tool.patch, page, name });
       const size = displaySize(document.pages[page]);
-      const at = (y: number) =>
-        clampRect(
-          { x: centerX - base.width / 2, y: y - base.height / 2, width: base.width, height: base.height },
-          document.pages[page],
-        );
+      const drawn = "width" in at;
+      const box = drawn
+        ? at
+        : { x: at.x - base.width / 2, y: at.y - base.height / 2, width: base.width, height: base.height };
       let added: FormField[];
       if (type === "radio") {
         // A radio group is only useful with at least two choices.
-        const first = Math.min(centerY, size.height - base.height * 2.5);
+        const side = drawn ? Math.max(8, Math.min(box.width, box.height)) : base.width;
+        const first = Math.min(box.y, size.height - side * 2.5);
         added = [0, 1].map((i) => ({
           ...base,
-          ...at(first + i * (base.height + 8)),
+          ...clampRect({ x: box.x, y: first + i * (side + 8), width: side, height: side }, document.pages[page]),
           id: createId(),
           exportValue: `Choice ${i + 1}`,
         }));
       } else {
-        added = [{ ...base, ...at(centerY) }];
+        added = [{ ...base, ...clampRect(box, document.pages[page]) }];
       }
       set({ fields: [...fields, ...added], selectedIds: added.map((f) => f.id), activeTool: null });
+    },
+    clearValues() {
+      set((state) => ({
+        fields: state.fields.map((f) => (isStatic(f) || f.readOnly ? f : { ...f, value: "" })),
+      }));
+    },
+    replaceDocument(document, fields) {
+      set({ document, fields, selectedIds: [], activeTool: null });
+    },
+    setPointer(pointer) {
+      set({ pointer, activeTool: null });
+    },
+    setRibbon(ribbon) {
+      set({ ribbon });
+    },
+    setHighlight(highlight) {
+      set({ highlight });
     },
     addRadioOption(id) {
       const { document, fields } = get();
@@ -266,7 +304,7 @@ export const useFormStore = create<FormState>()(
       set({ currentPage });
     },
     setActiveTool(activeTool) {
-      set({ activeTool, selectedIds: [] });
+      set({ activeTool, selectedIds: [], pointer: "select" });
     },
     openSignature(signingId) {
       set({ signingId });

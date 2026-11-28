@@ -1,5 +1,6 @@
 import { PDFDict, PDFDocument, PDFInvalidObject, PDFName, PDFRef } from "@cantoo/pdf-lib";
 import { parseCalculation } from "./calc";
+import { DEFAULT_DATE_PATTERN, parseDate, parseFormat } from "./formats";
 import { pdfToScreenCoords } from "./coords";
 import { createId, makeField } from "./fields";
 import type { FieldType, FontFamily, FormField, PageGeometry, PdfSource, Rotation, TextAlign } from "./types";
@@ -48,7 +49,8 @@ interface Widget {
   defaultAppearanceData?: { fontSize?: number; fontName?: string; fontColor?: ArrayLike<number> };
   borderColor?: ArrayLike<number> | null;
   backgroundColor?: ArrayLike<number> | null;
-  borderStyle?: { width?: number };
+  borderStyle?: { width?: number; style?: number };
+  fieldFlags?: number;
 }
 
 function hex(rgb: ArrayLike<number> | null | undefined): string | null {
@@ -77,11 +79,11 @@ function toRect(widget: Widget, page: PageGeometry) {
 function toField(widget: Widget, pageIndex: number, page: PageGeometry): FormField | null {
   const name = widget.fieldName || `field_${widget.id}`;
   const actions = new Map(widget.actions instanceof Map ? widget.actions : Object.entries(widget.actions ?? {}));
-  const script = [...actions.values()].flat().join(" ");
+  let format = parseFormat((actions.get("Format") ?? []).join("\n"), (actions.get("Keystroke") ?? []).join("\n"));
   const calculation = parseCalculation((actions.get("Calculate") ?? []).join("\n"));
   let type: FieldType;
   if (widget.fieldType === "Tx") {
-    type = /AFDate_/.test(script) ? "date" : widget.multiLine ? "textarea" : "text";
+    type = format?.kind === "date" ? "date" : widget.multiLine ? "textarea" : "text";
   } else if (widget.fieldType === "Btn") {
     if (widget.pushButton) return null;
     type = widget.radioButton ? "radio" : "checkbox";
@@ -112,7 +114,13 @@ function toField(widget: Widget, pageIndex: number, page: PageGeometry): FormFie
     defaultValue = current.map((v) => labels[values.indexOf(v)] ?? v).join("\n");
   } else if (type !== "signature") {
     defaultValue = (current[0] ?? "").replace(/\r\n?/g, "\n");
+    if (type === "date") defaultValue = parseDate(defaultValue, format?.pattern ?? DEFAULT_DATE_PATTERN);
   }
+  if (type !== "text" && type !== "date") format = undefined;
+  const flags = widget.fieldFlags ?? 0;
+  // PDF.js: 1 solid, 2 dashed, 3 beveled, 4 inset, 5 underline.
+  const lineStyle = ([undefined, undefined, "dashed", "beveled", "inset", "underline"] as const)[widget.borderStyle?.style ?? 1];
+  const lineWidth = widget.borderStyle?.width;
 
   const bordered = widget.borderStyle?.width !== 0;
   const tall = type === "textarea" || type === "listbox";
@@ -140,6 +148,13 @@ function toField(widget: Widget, pageIndex: number, page: PageGeometry): FormFie
     align: (["left", "center", "right"] as TextAlign[])[widget.textAlignment ?? 0] ?? "left",
     maxLength: widget.maxLen && widget.maxLen > 0 ? widget.maxLen : undefined,
     calculation: type === "text" ? calculation : undefined,
+    format,
+    autoFit: (!!appearance && !appearance.fontSize) || undefined,
+    scroll: widget.fieldType === "Tx" && flags & (1 << 23) ? false : undefined,
+    editable: type === "dropdown" && flags & (1 << 18) ? true : undefined,
+    commitOnSelect: type === "dropdown" && flags & (1 << 26) ? true : undefined,
+    borderStyle: lineStyle,
+    borderWidth: bordered && lineWidth && lineWidth !== 1 ? lineWidth : undefined,
   });
 }
 
@@ -275,7 +290,8 @@ export async function ingestPdf(
         let field: FormField | null;
         if (memo) {
           const rect = toRect(annotation, geometry);
-          field = rect && makeField("signature", { ...rect, ...memo, page: index, origin: annotation.id });
+          const { kind, ...kept } = memo;
+          field = rect && makeField(kind ?? "signature", { ...rect, ...kept, page: index, origin: annotation.id });
         } else {
           // A real digital signature stays on the page untouched.
           if (annotation.fieldType === "Sig") {

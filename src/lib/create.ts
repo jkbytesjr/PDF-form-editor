@@ -19,12 +19,13 @@ import {
   TextAlignment,
   degrees,
 } from "@cantoo/pdf-lib";
-import { mixedAppearance } from "./appearance";
+import { imageAppearance, mixedAppearance } from "./appearance";
 import { calculationScript } from "./calc";
 import { screenToPdfCoords } from "./coords";
 import { color, hexComponents } from "./draw";
 import { effectiveValue, selectedOptions } from "./fields";
 import type { Fonts } from "./fonts";
+import { formatDate, formatError, formatScripts } from "./formats";
 import type { FormField, PageGeometry, Rect } from "./types";
 import { name as key, setChoiceOptions, setChoiceValue, writeSignatureMemo } from "./widgets";
 
@@ -77,18 +78,51 @@ export function setCalculation(doc: PDFDocument, field: PDFField, f: FormField) 
 /** Repaints text widgets whose content spans fonts that one field cannot name. */
 export async function paintMixed(target: Target, widgets: [PDFWidgetAnnotation, FormField][]) {
   for (const [widget, f] of widgets) {
-    const value = effectiveValue(f);
-    if (await target.fonts.needsRuns(value, f.fontFamily)) {
+    const value = storedText(f);
+    if (needsOwnAppearance(f) || (await target.fonts.needsRuns(value, f.fontFamily))) {
       await mixedAppearance(target.doc, target.fonts, widget, f, target.pages[f.page], value);
     }
   }
 }
 
+/** The value as stored in the PDF (dates are written in their pattern). */
+export function storedText(f: FormField): string {
+  const value = effectiveValue(f);
+  return f.type === "date" ? formatDate(value, f.format?.pattern) : value;
+}
+
 /** All the text a field may have to display, to pick its font. */
 export function displayText(f: FormField): string {
   if (f.type === "dropdown" || f.type === "listbox") return [...f.options, effectiveValue(f)].join(" ");
-  return effectiveValue(f);
+  return storedText(f);
 }
+
+/** Attaches or removes the Format and Keystroke actions of a text field. */
+export function setFormat(doc: PDFDocument, field: PDFField, f: FormField) {
+  const dict = field.acroField.dict;
+  let actions = dict.lookup(key("AA"));
+  if (!(actions instanceof PDFDict)) actions = doc.context.obj({});
+  const scripts: { F?: string; K?: string } = f.format ? formatScripts(f.format) : {};
+  for (const entry of ["F", "K"] as const) {
+    const js = scripts[entry];
+    if (js) (actions as PDFDict).set(key(entry), doc.context.obj({ S: "JavaScript", JS: PDFHexString.fromText(js) }));
+    else (actions as PDFDict).delete(key(entry));
+  }
+  if ((actions as PDFDict).keys().length) dict.set(key("AA"), actions as PDFDict);
+  else dict.delete(key("AA"));
+}
+
+/** Border weight and style, as viewers use them when they redraw a widget. */
+export function setBorder(doc: PDFDocument, widget: PDFWidgetAnnotation, f: FormField) {
+  const style = { solid: "S", dashed: "D", beveled: "B", inset: "I", underline: "U" }[f.borderStyle ?? "solid"];
+  const bs = doc.context.obj({ W: f.borderColor ? (f.borderWidth ?? 1) : 0, S: style });
+  if (f.borderStyle === "dashed") bs.set(key("D"), doc.context.obj([3, 2]));
+  widget.dict.set(key("BS"), bs);
+}
+
+/** pdf-lib only draws plain solid borders and single fonts; paint the rest ourselves. */
+export const needsOwnAppearance = (f: FormField) =>
+  !!f.borderColor && ((f.borderStyle ?? "solid") !== "solid" || (f.borderWidth ?? 1) !== 1);
 
 function widgetOptions(f: FormField, rect: Rect, geometry: PageGeometry, font?: PDFFont) {
   // Keys are always present: pdf-lib treats a missing colour as "use a default".
@@ -99,7 +133,7 @@ function widgetOptions(f: FormField, rect: Rect, geometry: PageGeometry, font?: 
     textColor: color(f.textColor),
     borderColor: f.borderColor ? color(f.borderColor) : undefined,
     backgroundColor: f.backgroundColor ? color(f.backgroundColor) : undefined,
-    borderWidth: f.borderColor ? 1 : 0,
+    borderWidth: f.borderColor ? (f.borderWidth ?? 1) : 0,
   };
 }
 
@@ -108,14 +142,16 @@ function settle(field: PDFField, f: FormField, rect: Rect): PDFWidgetAnnotation 
   const widgets = field.acroField.getWidgets();
   const widget = widgets[widgets.length - 1];
   widget.setRectangle(rect);
-  if (f.placeholder) widget.dict.set(key("TU"), PDFHexString.fromText(f.placeholder));
+  const tip = f.tip || f.placeholder;
+  if (tip) widget.dict.set(key("TU"), PDFHexString.fromText(tip));
   return widget;
 }
 
 function applyFlags(field: PDFField, f: FormField) {
   if (f.required) field.enableRequired();
   if (f.readOnly) field.enableReadOnly();
-  if (f.placeholder) field.acroField.dict.set(key("TU"), PDFHexString.fromText(f.placeholder));
+  const tip = f.tip || f.placeholder;
+  if (tip) field.acroField.dict.set(key("TU"), PDFHexString.fromText(tip));
 }
 
 /** pdf-lib has no API for creating signature fields, so build the dictionary. */
@@ -148,34 +184,53 @@ function addSignatureField(target: Target, page: PDFPage, fieldName: string, rec
 }
 
 /**
- * A drawn signature becomes a locked image button that remembers it was a
- * signature (so this editor can reopen it); an empty one a real signature field.
+ * Signature and image fields are buttons carrying a picture. Each remembers
+ * what it was, so this editor can reopen it. An empty signature is a real
+ * signature field; an empty image field lets viewers pick a file on click.
  */
-async function createSignatures(target: Target, group: FormField[], fieldName: string) {
+async function createPictureFields(target: Target, group: FormField[], fieldName: string) {
   const { doc } = target;
   for (const [i, f] of group.entries()) {
     const { page, rect, geometry } = widgetPlace(target, f);
     const value = effectiveValue(f);
+    const isImage = f.type === "image";
     const widgetName = i === 0 ? fieldName : target.allocate(fieldName);
-    if (!value) {
+    if (!value && !isImage) {
       addSignatureField(target, page, widgetName, rect, f);
       continue;
     }
     const button: PDFButton = doc.getForm().createButton(widgetName);
     const font = await target.fonts.forField("", "Helvetica", f.name);
-    button.addToPage("", page, {
-      ...widgetOptions(f, rect, geometry, font),
-      borderColor: undefined,
-      backgroundColor: undefined,
-      borderWidth: 0,
-    });
+    const frame = widgetOptions(f, rect, geometry, font);
+    button.addToPage("", page, value ? { ...frame, borderColor: undefined, backgroundColor: undefined, borderWidth: 0 } : frame);
     const widget = settle(button, f, rect);
-    await button.setImage(await doc.embedPng(value));
-    button.enableReadOnly();
-    const { required, readOnly, borderColor, backgroundColor, textColor, placeholder, name } = f;
+    if (value) {
+      const image = await doc.embedPng(value);
+      await button.setImage(image);
+      if (isImage) imageAppearance(doc, widget, f, geometry, image);
+    } else {
+      button.updateAppearances(font);
+    }
+    if (isImage && !f.readOnly) {
+      widget.dict.set(key("A"), doc.context.obj({ S: "JavaScript", JS: PDFString.of("event.target.buttonImportIcon();") }));
+      if (f.required) button.enableRequired();
+    } else {
+      button.enableReadOnly();
+    }
+    const { required, readOnly, borderColor, backgroundColor, textColor, placeholder, name, scaleWhen, lockAspect } = f;
     writeSignatureMemo(doc, widget.dict, {
-      defaultValue: value, required, readOnly, borderColor, backgroundColor, textColor, placeholder, name,
+      kind: isImage ? "image" : "signature",
+      defaultValue: value, required, readOnly, borderColor, backgroundColor, textColor, placeholder, name, scaleWhen, lockAspect,
     });
+  }
+}
+
+/** pdf-lib writes the size it chose; put back 0 so viewers keep auto-fitting. */
+export function restoreAutoSize(field: PDFField, pairs: [PDFWidgetAnnotation, FormField][], font: PDFFont) {
+  for (const [widget, f] of pairs) {
+    if (!f.autoFit) continue;
+    setAppearanceString(field.acroField.dict, { ...f, fontSize: 0 }, font);
+    setAppearanceString(widget.dict, { ...f, fontSize: 0 }, font);
   }
 }
 
@@ -191,16 +246,24 @@ export async function createField(target: Target, group: FormField[], existing?:
   if (!existing && fieldName !== first.name) {
     fonts.warnings.add(`Field "${first.name}" was exported as "${fieldName}" to keep names unique.`);
   }
-  if (first.type === "signature") return createSignatures(target, group, fieldName);
+  if (first.type === "signature" || first.type === "image") return createPictureFields(target, group, fieldName);
 
-  const value = effectiveValue(first);
+  const value = storedText(first);
   const font = await fonts.forField(group.map(displayText).join(" "), first.fontFamily, first.name);
+
+  /** Size 0 asks viewers to fit the text to the box. */
+  const sized = (f: FormField) => (f.autoFit ? { ...f, fontSize: 0 } : f);
+  if (first.format && formatError(effectiveValue(first), first.type === "date" ? undefined : first.format)) {
+    fonts.warnings.add(`"${first.name}" holds a value that does not match its format.`);
+  }
 
   const addWidgets = (field: PDFTextField | PDFDropdown | PDFOptionList) => {
     for (const f of group) {
       const { page, rect, geometry } = widgetPlace(target, f);
       field.addToPage(page, widgetOptions(f, rect, geometry, font));
-      setAppearanceString(settle(field, f, rect).dict, f, font);
+      const widget = settle(field, f, rect);
+      setAppearanceString(widget.dict, sized(f), font);
+      setBorder(doc, widget, f);
     }
   };
 
@@ -228,21 +291,13 @@ export async function createField(target: Target, group: FormField[], existing?:
       input.setText(text || undefined);
       input.setAlignment(alignment(first));
       addWidgets(input);
-      setAppearanceString(input.acroField.dict, first, font);
+      setAppearanceString(input.acroField.dict, sized(first), font);
       applyFlags(input, first);
-      if (first.type === "date") {
-        // Makes Acrobat-compatible viewers treat the field as a date.
-        const script = (js: string) => doc.context.obj({ S: "JavaScript", JS: PDFString.of(js) });
-        input.acroField.dict.set(
-          key("AA"),
-          doc.context.obj({
-            F: script('AFDate_FormatEx("yyyy-mm-dd");'),
-            K: script('AFDate_KeystrokeEx("yyyy-mm-dd");'),
-          }),
-        );
-      }
+      if (first.scroll === false) input.disableScrolling();
+      if (first.format) setFormat(doc, input, first);
       if (first.calculation) setCalculation(doc, input, first);
       input.updateAppearances(font);
+      restoreAutoSize(input, painted(input), font);
       await paintMixed(target, painted(input));
       break;
     }
@@ -256,10 +311,14 @@ export async function createField(target: Target, group: FormField[], existing?:
       const choice = first.type === "dropdown" ? form.createDropdown(fieldName) : form.createOptionList(fieldName);
       if (choice instanceof PDFOptionList && first.multiSelect) choice.enableMultiselect();
       choice.setOptions(first.options);
+      if (choice instanceof PDFDropdown) {
+        if (first.editable) choice.enableEditing();
+        if (first.commitOnSelect) choice.enableSelectOnClick();
+      }
       addWidgets(choice);
-      setAppearanceString(choice.acroField.dict, first, font);
+      setAppearanceString(choice.acroField.dict, sized(first), font);
       applyFlags(choice, first);
-      const chosen = selectedOptions(value).filter((v) => first.options.includes(v));
+      const chosen = selectedOptions(value).filter((v) => first.options.includes(v) || !!first.editable);
       // Draw with labels selected, then store the export values.
       if (chosen.length) {
         const labels = chosen.map((c) => PDFHexString.fromText(c));
@@ -268,6 +327,13 @@ export async function createField(target: Target, group: FormField[], existing?:
       choice.updateAppearances(font);
       setChoiceOptions(doc, choice.acroField.dict, first);
       setChoiceValue(doc, choice.acroField.dict, first, chosen);
+      if (choice instanceof PDFDropdown) {
+        for (const [i, widget] of choice.acroField.getWidgets().slice(-group.length).entries()) {
+          if (needsOwnAppearance(group[i])) {
+            await mixedAppearance(doc, fonts, widget, group[i], target.pages[group[i].page], chosen[0] ?? "");
+          }
+        }
+      }
       break;
     }
     case "checkbox": {

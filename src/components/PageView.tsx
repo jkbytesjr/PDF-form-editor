@@ -4,11 +4,13 @@ import type { PDFDocumentProxy } from "pdfjs-dist";
 import { memo, useMemo, useState, type DragEvent, type PointerEvent as ReactPointerEvent } from "react";
 import { useShallow } from "zustand/react/shallow";
 import { clampRect, displaySize } from "@/lib/coords";
-import { FIELD_LABELS } from "@/lib/fields";
+import { FIELD_LABELS, isStatic } from "@/lib/fields";
+import type { Tool } from "@/lib/tools";
 import { resizeRect, snapMove, snapTargets, type Corner, type Guide } from "@/lib/snapping";
-import type { FieldType, FormField, PageGeometry, Rect } from "@/lib/types";
+import type { FormField, PageGeometry, Rect } from "@/lib/types";
 import { useFormStore } from "@/store/useFormStore";
 import FieldContent from "./FieldContent";
+import InlineEditor from "./InlineEditor";
 import PdfCanvas from "./PdfCanvas";
 
 export const FIELD_MIME = "application/x-form-field";
@@ -71,8 +73,13 @@ function PageView({ pdf, index, geometry }: Props) {
   const [guides, setGuides] = useState<Guide[]>([]);
   const [marquee, setMarquee] = useState<Rect | null>(null);
 
+  const pointer = useFormStore((s) => s.pointer);
+  const highlight = useFormStore((s) => s.highlight);
+  const [editingId, setEditing] = useState<string | null>(null);
+
   const size = displaySize(geometry);
   const design = mode === "design";
+  const hand = pointer === "hand";
 
   /** Client coordinates to page space. */
   const toPage = (element: HTMLElement, clientX: number, clientY: number) => {
@@ -80,18 +87,59 @@ function PageView({ pdf, index, geometry }: Props) {
     return { x: (clientX - bounds.left) / zoom, y: (clientY - bounds.top) / zoom };
   };
 
-  const place = (type: FieldType, element: HTMLElement, clientX: number, clientY: number) => {
-    const point = toPage(element, clientX, clientY);
-    useFormStore.getState().addField(type, index, point.x, point.y);
+  const place = (tool: Tool, element: HTMLElement, clientX: number, clientY: number) => {
+    useFormStore.getState().placeTool(tool, index, toPage(element, clientX, clientY));
+  };
+
+  /** Hand tool: drag the page around instead of selecting things. */
+  const pan = (event: ReactPointerEvent<HTMLDivElement>) => {
+    const scroller = event.currentTarget.closest<HTMLElement>("[data-scroller]");
+    if (!scroller) return;
+    event.preventDefault();
+    const { scrollLeft, scrollTop } = scroller;
+    trackPointer(
+      event,
+      (dx, dy) => scroller.scrollTo(scrollLeft - dx, scrollTop - dy),
+      () => {},
+    );
+  };
+
+  /** A click places at the default size; dragging draws the size. */
+  const draw = (event: ReactPointerEvent<HTMLDivElement>, tool: Tool) => {
+    event.preventDefault();
+    const element = event.currentTarget;
+    const start = toPage(element, event.clientX, event.clientY);
+    let box: Rect | null = null;
+    trackPointer(
+      event,
+      (_dx, _dy, e) => {
+        const now = toPage(element, e.clientX, e.clientY);
+        box = {
+          x: Math.min(start.x, now.x),
+          y: Math.min(start.y, now.y),
+          width: Math.max(8, Math.abs(now.x - start.x)),
+          height: Math.max(8, Math.abs(now.y - start.y)),
+        };
+        setMarquee(box);
+      },
+      () => {
+        setMarquee(null);
+        useFormStore.getState().placeTool(tool, index, box ?? start);
+      },
+    );
   };
 
   const onBackgroundDown = (event: ReactPointerEvent<HTMLDivElement>) => {
-    if (!design || event.button !== 0) return;
+    if (event.button !== 0) return;
+    if (hand) {
+      if (event.pointerType !== "touch") pan(event);
+      return;
+    }
+    if (!design) return;
     const store = useFormStore.getState();
     const element = event.currentTarget;
     if (store.activeTool) {
-      event.preventDefault();
-      place(store.activeTool, element, event.clientX, event.clientY);
+      draw(event, store.activeTool);
       return;
     }
     (document.activeElement as HTMLElement | null)?.blur();
@@ -131,7 +179,7 @@ function PageView({ pdf, index, geometry }: Props) {
   };
 
   const startMove = (event: ReactPointerEvent, field: FormField) => {
-    if (!design || event.button !== 0 || useFormStore.getState().activeTool) return;
+    if (!design || hand || event.button !== 0 || useFormStore.getState().activeTool || editingId === field.id) return;
     event.stopPropagation();
     event.preventDefault();
     (document.activeElement as HTMLElement | null)?.blur();
@@ -230,11 +278,11 @@ function PageView({ pdf, index, geometry }: Props) {
   };
 
   const onDrop = (event: DragEvent<HTMLDivElement>) => {
-    const type = event.dataTransfer.getData(FIELD_MIME) as FieldType;
-    if (!design || !type) return;
+    const data = event.dataTransfer.getData(FIELD_MIME);
+    if (!design || !data) return;
     event.preventDefault();
     event.stopPropagation();
-    place(type, event.currentTarget, event.clientX, event.clientY);
+    place(JSON.parse(data) as Tool, event.currentTarget, event.clientX, event.clientY);
   };
 
   const px = (n: number) => n * zoom;
@@ -244,7 +292,7 @@ function PageView({ pdf, index, geometry }: Props) {
       id={`page-${index}`}
       data-page={index}
       className={`relative mx-auto shrink-0 select-none bg-white shadow-lg ring-1 ring-black/10 ${
-        design && activeTool ? "cursor-crosshair" : ""
+        design && activeTool ? "touch-none cursor-crosshair" : hand ? "cursor-grab active:cursor-grabbing" : ""
       }`}
       style={{ width: px(size.width), height: px(size.height), colorScheme: "light" }}
       onPointerDown={onBackgroundDown}
@@ -255,27 +303,39 @@ function PageView({ pdf, index, geometry }: Props) {
 
       {fields.map((field) => {
         const isSelected = design && selected.has(field.id);
+        const editing = design && editingId === field.id;
+        const fillable = !isStatic(field);
         return (
           <div
             key={field.id}
             data-field={field.name}
+            data-id={field.id}
             data-type={field.type}
-            title={design ? `${field.name} (${FIELD_LABELS[field.type]})` : field.placeholder || undefined}
+            title={design ? `${field.name} (${FIELD_LABELS[field.type]})` : field.tip || field.placeholder || undefined}
             className={`absolute ${
               design
-                ? `touch-none ${activeTool ? "" : "cursor-move"} ${
+                ? `${hand ? "pointer-events-none" : "touch-none"} ${activeTool || editing ? "" : "cursor-move"} ${
                     isSelected ? "z-10 outline-2 outline-indigo-600" : "outline-1 outline-dashed outline-indigo-400/70"
                   }`
-                : field.required && field.type !== "label"
-                  ? "outline-2 outline-red-400/70"
-                  : ""
+                : fillable
+                  ? `${field.required ? "outline-2 outline-red-400/70" : ""} ${selected.has(field.id) ? "ring-2 ring-indigo-500" : ""}`
+                  : "pointer-events-none"
             }`}
             style={{ left: px(field.x), top: px(field.y), width: px(field.width), height: px(field.height) }}
             onPointerDown={(e) => startMove(e, field)}
+            onDoubleClick={() => {
+              if (design && !hand && (field.type === "label" || field.type === "table")) setEditing(field.id);
+            }}
+            onBlur={(e) => {
+              if (editing && !e.currentTarget.contains(e.relatedTarget as Node | null)) setEditing(null);
+            }}
           >
-            <div className={`h-full w-full ${design ? "pointer-events-none" : ""}`}>
-              <FieldContent field={field} zoom={zoom} fill={!design} />
+            <div className={`h-full w-full ${design && !editing ? "pointer-events-none" : ""}`}>
+              {editing ? <InlineEditor field={field} zoom={zoom} /> : <FieldContent field={field} zoom={zoom} fill={!design} />}
             </div>
+            {!design && fillable && highlight && !field.readOnly && (
+              <div className="pointer-events-none absolute inset-0 mix-blend-multiply" style={{ background: highlight, opacity: 0.35 }} />
+            )}
             {isSelected &&
               selected.size === 1 &&
               CORNERS.map((corner) => (

@@ -1,5 +1,6 @@
 import {
   PDFArray,
+  PDFHexString,
   PDFDict,
   PDFDocument,
   PDFName,
@@ -11,10 +12,13 @@ import {
   pushGraphicsState,
 } from "@cantoo/pdf-lib";
 import { createField, type Target } from "./create";
+import { screenToPdfCoords } from "./coords";
 import { drawFlat } from "./draw";
+import { isStatic } from "./fields";
+import { safeUrl } from "./links";
 import { Fonts, type FontLoader } from "./fonts";
 import { groupKey, patchSourceFields } from "./patch";
-import type { FormField, PdfSource } from "./types";
+import type { FormField, PageGeometry, PdfSource } from "./types";
 
 export interface ExportOptions {
   loadFont?: FontLoader;
@@ -38,6 +42,31 @@ function protect(doc: PDFDocument, password: string) {
       documentAssembly: true,
     },
   });
+}
+
+/** Page content goes under the fields; hyperlinks also get a clickable area. */
+async function drawStatic(doc: PDFDocument, fonts: Fonts, pages: PageGeometry[], fields: FormField[]) {
+  for (const field of fields) {
+    const page = doc.getPages()[field.page];
+    if (!isStatic(field) || !page || !pages[field.page]) continue;
+    await drawFlat(doc, fonts, page, pages[field.page], field);
+    if (field.type !== "link") continue;
+    const url = safeUrl(field.url);
+    if (!url) {
+      fonts.warnings.add(`The hyperlink "${field.value ?? field.defaultValue}" has no valid address, so it is not clickable.`);
+      continue;
+    }
+    const { x, y, width, height } = screenToPdfCoords(field, pages[field.page]);
+    const bytes = new TextEncoder().encode(encodeURI(decodeURI(url)));
+    const annot = doc.context.obj({
+      Type: "Annot",
+      Subtype: "Link",
+      Rect: [x, y, x + width, y + height],
+      Border: [0, 0, 0],
+      A: { S: "URI", URI: PDFHexString.of(Array.from(bytes, (b) => b.toString(16).padStart(2, "0")).join("")) },
+    });
+    page.node.addAnnot(doc.context.register(annot));
+  }
 }
 
 export interface ExportResult {
@@ -117,13 +146,12 @@ export async function exportInteractive(
     valid.map((f) => (f.origin && !sourceNames.has(f.origin) ? { ...f, origin: undefined } : f)),
   );
 
+  await drawStatic(doc, fonts, pages, pending);
+
   // Tab order follows reading order. Same type + name become widgets of one field.
   const groups = new Map<string, FormField[]>();
   for (const f of [...pending].sort((a, b) => a.page - b.page || a.y - b.y || a.x - b.x)) {
-    if (f.type === "label") {
-      await drawFlat(doc, fonts, doc.getPages()[f.page], pages[f.page], f);
-      continue;
-    }
+    if (isStatic(f)) continue;
     const group = groups.get(groupKey(f));
     if (group) group.push(f);
     else groups.set(groupKey(f), [f]);
@@ -216,8 +244,9 @@ export async function exportFlattened(
   const pdfPages = doc.getPages();
   bakeRemainingWidgets(doc, warnings);
   stripForm(doc);
+  await drawStatic(doc, fonts, pages, fields);
   for (const field of fields) {
-    if (pdfPages[field.page] && pages[field.page]) {
+    if (!isStatic(field) && pdfPages[field.page] && pages[field.page]) {
       await drawFlat(doc, fonts, pdfPages[field.page], pages[field.page], field);
     }
   }

@@ -20,8 +20,13 @@ import {
   alignment,
   displayText,
   paintMixed,
+  restoreAutoSize,
   setAppearanceString,
+  needsOwnAppearance,
+  setBorder,
   setCalculation,
+  setFormat,
+  storedText,
   widgetPlace,
   type Target,
 } from "./create";
@@ -68,7 +73,18 @@ const moved = (a: FormField, b: FormField) =>
   a.page !== b.page || Math.abs(a.x - b.x) > 0.01 || Math.abs(a.y - b.y) > 0.01;
 const resized = (a: FormField, b: FormField) =>
   Math.abs(a.width - b.width) > 0.01 || Math.abs(a.height - b.height) > 0.01;
-const STYLE = ["fontFamily", "fontSize", "textColor", "borderColor", "backgroundColor", "align", "comb"] as const;
+const STYLE = [
+  "fontFamily",
+  "fontSize",
+  "textColor",
+  "borderColor",
+  "backgroundColor",
+  "align",
+  "comb",
+  "autoFit",
+  "borderWidth",
+  "borderStyle",
+] as const;
 const restyled = (a: FormField, b: FormField) => STYLE.some((k) => a[k] !== b[k]);
 const hasScripts = (field: PDFField) =>
   field.acroField.dict.has(key("AA")) ||
@@ -83,7 +99,7 @@ function mustRebuild(pairs: Pair[], additions: FormField[]): boolean {
     // Adding a radio button needs the Opt array to line up with the widgets.
     if (before.type === "radio" && additions.length && !at.field.acroField.dict.has(key("Opt"))) return true;
   }
-  if (before.type === "signature") {
+  if (before.type === "signature" || before.type === "image") {
     // Anything but a move changes how a signature has to be written.
     return pairs.some((p) => differs({ ...p.before, x: 0, y: 0, page: 0 }, { ...p.now, x: 0, y: 0, page: 0 }));
   }
@@ -166,16 +182,20 @@ async function update(target: Target, field: PDFField, pairs: Pair[]) {
     if (before.borderColor !== now.borderColor || before.backgroundColor !== now.backgroundColor) {
       setColors(target, at.widget, now);
     }
+    if ((["borderColor", "borderWidth", "borderStyle"] as const).some((k) => before[k] !== now[k])) {
+      setBorder(doc, at.widget, now);
+    }
   }
 
   const required = changed("required");
   if (required) field[required.now.required ? "enableRequired" : "disableRequired"]();
   const readOnly = changed("readOnly");
   if (readOnly) field[readOnly.now.readOnly ? "enableReadOnly" : "disableReadOnly"]();
-  const tooltip = changed("placeholder");
+  const tooltip = changed("placeholder") ?? changed("tip");
   if (tooltip) {
+    const text = tooltip.now.tip || tooltip.now.placeholder;
     for (const node of [dict, ...pairs.map((p) => p.at.widget.dict)]) {
-      if (tooltip.now.placeholder) node.set(key("TU"), PDFHexString.fromText(tooltip.now.placeholder));
+      if (text) node.set(key("TU"), PDFHexString.fromText(text));
       else node.delete(key("TU"));
     }
   }
@@ -183,7 +203,17 @@ async function update(target: Target, field: PDFField, pairs: Pair[]) {
   const calculation = changed("calculation");
   if (calculation) setCalculation(doc, field, calculation.now);
 
-  const value = edited((p) => effectiveValue(p.before) !== effectiveValue(p.now));
+  const format = field instanceof PDFTextField ? changed("format") : undefined;
+  if (format) setFormat(doc, field, format.now);
+  const scroll = field instanceof PDFTextField ? changed("scroll") : undefined;
+  if (scroll) (field as PDFTextField)[scroll.now.scroll === false ? "disableScrolling" : "enableScrolling"]();
+  const editable = field instanceof PDFDropdown ? changed("editable") : undefined;
+  if (editable) (field as PDFDropdown)[editable.now.editable ? "enableEditing" : "disableEditing"]();
+  const commit = field instanceof PDFDropdown ? changed("commitOnSelect") : undefined;
+  if (commit) (field as PDFDropdown)[commit.now.commitOnSelect ? "enableSelectOnClick" : "disableSelectOnClick"]();
+
+  // A new date pattern rewrites the stored text even if the date is the same.
+  const value = edited((p) => storedText(p.before) !== storedText(p.now));
   const fallback = edited((p) => p.before.defaultValue !== p.now.defaultValue);
 
   if (field instanceof PDFCheckBox || field instanceof PDFRadioGroup) {
@@ -211,7 +241,7 @@ async function update(target: Target, field: PDFField, pairs: Pair[]) {
     const aligned = changed("align");
     if (aligned) field.setAlignment(alignment(aligned.now));
     if (value) {
-      let text = effectiveValue(value.now);
+      let text = storedText(value.now);
       if (value.now.maxLength) text = text.slice(0, value.now.maxLength);
       // Rich text would override the plain value in some viewers.
       dict.delete(key("RV"));
@@ -219,7 +249,7 @@ async function update(target: Target, field: PDFField, pairs: Pair[]) {
       else dict.delete(key("V"));
       redraw = true;
     }
-    if (fallback) dict.set(key("DV"), PDFHexString.fromText(fallback.now.defaultValue));
+    if (fallback) dict.set(key("DV"), PDFHexString.fromText(storedText({ ...fallback.now, value: undefined })));
   }
 
   const isChoice = field instanceof PDFDropdown || field instanceof PDFOptionList;
@@ -235,7 +265,9 @@ async function update(target: Target, field: PDFField, pairs: Pair[]) {
       redraw = true;
     }
     if (value || options) {
-      const chosen = selectedOptions(effectiveValue((value ?? first).now)).filter((v) => source.options.includes(v));
+      const chosen = selectedOptions(effectiveValue((value ?? first).now)).filter(
+        (v) => source.options.includes(v) || !!source.editable,
+      );
       setChoiceValue(doc, dict, source, chosen);
       redraw = true;
     }
@@ -249,11 +281,12 @@ async function update(target: Target, field: PDFField, pairs: Pair[]) {
   const style = edited((p) => restyled(p.before, p.now))?.now ?? first.now;
   const font = await fonts.forField(pairs.map((p) => displayText(p.now)).join(" "), style.fontFamily, style.name);
   const fontChanged = edited((p) =>
-    (["fontFamily", "fontSize", "textColor"] as const).some((k) => p.before[k] !== p.now[k]),
+    (["fontFamily", "fontSize", "textColor", "autoFit"] as const).some((k) => p.before[k] !== p.now[k]),
   );
   if (fontChanged) {
-    setAppearanceString(dict, fontChanged.now, font);
-    for (const { at, now } of pairs) setAppearanceString(at.widget.dict, now, font);
+    const sized = (f: FormField) => (f.autoFit ? { ...f, fontSize: 0 } : f);
+    setAppearanceString(dict, sized(fontChanged.now), font);
+    for (const { at, now } of pairs) setAppearanceString(at.widget.dict, sized(now), font);
   }
   const typed = field as PDFTextField | PDFDropdown | PDFOptionList;
   const stored = dict.get(key("V"));
@@ -266,10 +299,15 @@ async function update(target: Target, field: PDFField, pairs: Pair[]) {
   } else {
     typed.updateAppearances(font);
   }
+  restoreAutoSize(field, pairs.map(({ at, now }) => [at.widget, now]), font);
   if (field instanceof PDFTextField) {
     // Linked widgets share the value that was just written.
     const text = effectiveValue((value ?? first).now);
     await paintMixed(target, pairs.map(({ at, now }) => [at.widget, { ...now, value: text }]));
+  } else if (field instanceof PDFDropdown) {
+    for (const { at, now } of pairs) {
+      if (needsOwnAppearance(now)) await paintMixed(target, [[at.widget, now]]);
+    }
   }
 }
 
