@@ -5,6 +5,7 @@ import {
   Calendar,
   ChevronDownSquare,
   CircleDot,
+  List,
   PenLine,
   SquareCheck,
   TextCursorInput,
@@ -26,6 +27,7 @@ const ICONS: Record<FieldType, LucideIcon> = {
   checkbox: SquareCheck,
   radio: CircleDot,
   dropdown: ChevronDownSquare,
+  listbox: List,
   signature: PenLine,
   date: Calendar,
   label: Type,
@@ -33,7 +35,7 @@ const ICONS: Record<FieldType, LucideIcon> = {
 
 const THUMB_WIDTH = 96;
 
-export default function Sidebar({ pdf }: { pdf: PDFDocumentProxy | null }) {
+export default function Sidebar({ pdf, className = "" }: { pdf: PDFDocumentProxy | null; className?: string }) {
   const document = useFormStore((s) => s.document);
   const mode = useFormStore((s) => s.mode);
   const activeTool = useFormStore((s) => s.activeTool);
@@ -42,8 +44,8 @@ export default function Sidebar({ pdf }: { pdf: PDFDocumentProxy | null }) {
   const disabled = !document || mode !== "design";
 
   return (
-    <aside className={`flex w-40 shrink-0 flex-col border-r sm:w-48 ${panel}`}>
-      <div className="p-2">
+    <aside className={`w-48 shrink-0 flex-col border-r ${panel} ${className}`}>
+      <div className="shrink-0 p-2">
         <h2 className={`${heading} mb-2 px-1`}>Fields</h2>
         <div className="grid gap-1">
           {(Object.keys(ICONS) as FieldType[]).map((type) => {

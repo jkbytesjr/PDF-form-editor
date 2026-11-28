@@ -6,6 +6,7 @@ export const FIELD_LABELS: Record<FieldType, string> = {
   checkbox: "Checkbox",
   radio: "Radio group",
   dropdown: "Dropdown",
+  listbox: "List box",
   signature: "Signature",
   date: "Date",
   label: "Static text",
@@ -17,6 +18,7 @@ export const DEFAULT_SIZES: Record<FieldType, { width: number; height: number }>
   checkbox: { width: 16, height: 16 },
   radio: { width: 16, height: 16 },
   dropdown: { width: 160, height: 24 },
+  listbox: { width: 160, height: 64 },
   signature: { width: 180, height: 56 },
   date: { width: 120, height: 24 },
   label: { width: 140, height: 20 },
@@ -54,10 +56,20 @@ export function makeField(type: FieldType, patch: Partial<FormField> = {}): Form
     borderColor: isLabel ? null : "#6b7280",
     backgroundColor: isLabel ? null : "#ffffff",
     align: "left",
-    options: type === "dropdown" ? ["Option 1", "Option 2", "Option 3"] : [],
+    options: type === "dropdown" || type === "listbox" ? ["Option 1", "Option 2", "Option 3"] : [],
     exportValue: type === "radio" ? "Choice 1" : "Yes",
     ...patch,
   };
+}
+
+/** A multi-select value holds one chosen option per line. */
+export function selectedOptions(value: string): string[] {
+  return value ? value.split("\n") : [];
+}
+
+/** The submitted value for an option label. */
+export function exportValueOf(field: FormField, label: string): string {
+  return field.optionValues?.[field.options.indexOf(label)] ?? label;
 }
 
 export function effectiveValue(field: FormField): string {

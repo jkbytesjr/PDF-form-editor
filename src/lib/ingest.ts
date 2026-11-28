@@ -1,16 +1,23 @@
-import { PDFDict, PDFDocument, PDFName } from "pdf-lib";
+import { PDFDict, PDFDocument, PDFInvalidObject, PDFName, PDFRef } from "@cantoo/pdf-lib";
 import { pdfToScreenCoords } from "./coords";
 import { createId, makeField } from "./fields";
-import type { FieldType, FontFamily, FormField, PageGeometry, Rotation, TextAlign } from "./types";
+import type { FieldType, FontFamily, FormField, PageGeometry, PdfSource, Rotation, TextAlign } from "./types";
+import { deleteField, readSignatureMemo, refKey, type SignatureMemo } from "./widgets";
 
 type PdfJs = typeof import("pdfjs-dist");
-type PdfJsDocumentOptions = Parameters<PdfJs["getDocument"]>[0];
+type PdfJsDocumentOptions = Exclude<Parameters<PdfJs["getDocument"]>[0], string | URL | ArrayBuffer | undefined>;
 
-export interface IngestResult {
-  bytes: Uint8Array;
-  pages: PageGeometry[];
+export interface IngestResult extends PdfSource {
+  encrypted: boolean;
   fields: FormField[];
   warnings: string[];
+}
+
+export class PasswordError extends Error {
+  constructor(readonly wrong: boolean) {
+    super(wrong ? "That password is not correct." : "This PDF is password protected.");
+    this.name = "PasswordError";
+  }
 }
 
 /** The subset of PDF.js widget annotation data that we read. */
@@ -26,9 +33,9 @@ interface Widget {
   required?: boolean;
   alternativeText?: string;
   multiLine?: boolean;
+  comb?: boolean;
   maxLen?: number;
   textAlignment?: number | null;
-  checkBox?: boolean;
   radioButton?: boolean;
   pushButton?: boolean;
   exportValue?: string;
@@ -54,9 +61,19 @@ function fontFamily(name = ""): FontFamily {
   return "Helvetica";
 }
 
-const asString = (v: unknown): string => (Array.isArray(v) ? asString(v[0]) : typeof v === "string" ? v : "");
+const asStrings = (v: unknown): string[] =>
+  (Array.isArray(v) ? v : [v]).filter((s): s is string => typeof s === "string" && s !== "");
 
-function toField(widget: Widget, pageIndex: number, page: PageGeometry, warnings: Set<string>): FormField | null {
+function toRect(widget: Widget, page: PageGeometry) {
+  const [x0, y0, x1, y1] = widget.rect;
+  const rect = pdfToScreenCoords(
+    { x: Math.min(x0, x1), y: Math.min(y0, y1), width: Math.abs(x1 - x0), height: Math.abs(y1 - y0) },
+    page,
+  );
+  return rect.width < 1 || rect.height < 1 ? null : rect;
+}
+
+function toField(widget: Widget, pageIndex: number, page: PageGeometry): FormField | null {
   const name = widget.fieldName || `field_${widget.id}`;
   let type: FieldType;
   if (widget.fieldType === "Tx") {
@@ -67,50 +84,49 @@ function toField(widget: Widget, pageIndex: number, page: PageGeometry, warnings
     if (widget.pushButton) return null;
     type = widget.radioButton ? "radio" : "checkbox";
   } else if (widget.fieldType === "Ch") {
-    type = "dropdown";
-    if (!widget.combo) warnings.add(`List box "${name}" was converted to a dropdown.`);
-    if (widget.multiSelect) warnings.add(`"${name}" allowed multiple selections; only one is kept.`);
+    type = widget.combo ? "dropdown" : "listbox";
   } else if (widget.fieldType === "Sig") {
     type = "signature";
   } else {
     return null;
   }
 
-  const [x0, y0, x1, y1] = widget.rect;
-  const rect = pdfToScreenCoords(
-    { x: Math.min(x0, x1), y: Math.min(y0, y1), width: Math.abs(x1 - x0), height: Math.abs(y1 - y0) },
-    page,
-  );
-  if (rect.width < 1 || rect.height < 1) return null;
+  const rect = toRect(widget, page);
+  if (!rect) return null;
 
   const appearance = widget.defaultAppearanceData;
-  const options = (widget.options ?? []).map((o) => o.displayValue ?? o.exportValue);
-  const current = asString(widget.fieldValue);
+  const labels = (widget.options ?? []).map((o) => o.displayValue ?? o.exportValue);
+  const values = (widget.options ?? []).map((o) => o.exportValue ?? o.displayValue);
+  const current = asStrings(widget.fieldValue);
   let defaultValue = "";
   let exportValue = "Yes";
   if (type === "checkbox") {
     exportValue = widget.exportValue || "Yes";
-    defaultValue = current && current !== "Off" ? "on" : "";
+    defaultValue = current[0] && current[0] !== "Off" ? "on" : "";
   } else if (type === "radio") {
     exportValue = widget.buttonValue || "Yes";
-    defaultValue = current === exportValue ? "on" : "";
-  } else if (type === "dropdown") {
-    const match = widget.options?.find((o) => o.exportValue === current);
-    defaultValue = match ? match.displayValue : current;
+    defaultValue = current[0] === exportValue ? "on" : "";
+  } else if (type === "dropdown" || type === "listbox") {
+    defaultValue = current.map((v) => labels[values.indexOf(v)] ?? v).join("\n");
   } else if (type !== "signature") {
-    defaultValue = current.replace(/\r\n?/g, "\n");
+    defaultValue = (current[0] ?? "").replace(/\r\n?/g, "\n");
   }
 
   const bordered = widget.borderStyle?.width !== 0;
-  const autoSize = type === "textarea" ? 12 : Math.max(6, Math.min(12, Math.round(rect.height * 0.65)));
+  const tall = type === "textarea" || type === "listbox";
+  const autoSize = tall ? 12 : Math.max(6, Math.min(12, Math.round(rect.height * 0.65)));
   return makeField(type, {
     ...rect,
     id: createId(),
+    origin: widget.id,
     page: pageIndex,
     name,
     defaultValue,
     exportValue,
-    options,
+    options: labels,
+    optionValues: values.some((v, i) => v !== labels[i]) ? values : undefined,
+    multiSelect: (type === "listbox" && widget.multiSelect) || undefined,
+    comb: widget.comb || undefined,
     placeholder: widget.alternativeText ?? "",
     required: !!widget.required,
     readOnly: !!widget.readOnly,
@@ -124,74 +140,122 @@ function toField(widget: Widget, pageIndex: number, page: PageGeometry, warnings
   });
 }
 
-/** PDF.js ids look like "12R" or "12R1" (object number, optional generation). */
-const refKey = (objectNumber: number, generation: number) => `${objectNumber}R${generation || ""}`;
-
-/** Removes the converted fields so the page is not drawn (or exported) twice. */
+/** Removes the converted fields so the page is not drawn (or flattened) twice. */
 function removeConverted(doc: PDFDocument, ids: Set<string>) {
-  const form = doc.getForm();
-  const dicts = new Set<PDFDict>();
-  const doomed = form.getFields().filter((field) =>
-    field.acroField.getWidgets().some((w) => {
-      const ref = doc.context.getObjectRef(w.dict);
-      return ref && ids.has(refKey(ref.objectNumber, ref.generationNumber));
-    }),
-  );
-  for (const field of doomed) for (const w of field.acroField.getWidgets()) dicts.add(w.dict);
-
+  const doomed = doc
+    .getForm()
+    .getFields()
+    .filter((field) =>
+      field.acroField.getWidgets().some((w) => {
+        const ref = doc.context.getObjectRef(w.dict);
+        return ref && ids.has(refKey(ref));
+      }),
+    );
+  for (const field of doomed) deleteField(doc, field);
+  // Widgets that no field lists are still drawn, so drop those too.
   for (const page of doc.getPages()) {
     const annots = page.node.Annots();
     if (!annots) continue;
     for (let i = annots.size() - 1; i >= 0; i--) {
-      const annot = annots.lookup(i);
-      const ref = doc.context.getObjectRef(annot as PDFDict);
-      const listed = ref && ids.has(refKey(ref.objectNumber, ref.generationNumber));
-      const widget = annot instanceof PDFDict && annot.lookup(PDFName.of("Subtype")) === PDFName.of("Widget");
-      if (widget && (listed || dicts.has(annot as PDFDict))) annots.remove(i);
+      const ref = annots.get(i);
+      if (ref instanceof PDFRef && ids.has(refKey(ref))) annots.remove(i);
     }
-  }
-  for (const field of doomed) {
-    form.acroForm.removeField(field.acroField);
-    doc.context.delete(field.ref);
   }
 }
 
-/** Names of signature fields that already carry a digital signature. */
-function signedFields(doc: PDFDocument): Set<string> {
-  return new Set(
-    doc
-      .getForm()
-      .getFields()
-      .filter((f) => f.acroField.dict.lookup(PDFName.of("FT")) === PDFName.of("Sig"))
-      .filter((f) => f.acroField.dict.has(PDFName.of("V")))
-      .map((f) => f.getName()),
-  );
+const isSigned = (doc: PDFDocument) =>
+  doc
+    .getForm()
+    .getFields()
+    .some(
+      (f) => f.acroField.dict.lookup(PDFName.of("FT")) === PDFName.of("Sig") && f.acroField.dict.has(PDFName.of("V")),
+    );
+
+/** Signature widgets made by this editor, keyed like PDF.js ids. */
+function signatureMemos(doc: PDFDocument) {
+  const memos = new Map<string, SignatureMemo>();
+  for (const page of doc.getPages()) {
+    const annots = page.node.Annots();
+    for (let i = 0; i < (annots?.size() ?? 0); i++) {
+      const ref = annots!.get(i);
+      const dict = annots!.lookup(i);
+      const memo = ref instanceof PDFRef && dict instanceof PDFDict ? readSignatureMemo(dict) : null;
+      if (memo) memos.set(refKey(ref as PDFRef), memo);
+    }
+  }
+  return memos;
+}
+
+async function open(bytes: Uint8Array, password: string | undefined) {
+  const load = (extra: { password?: string }) => PDFDocument.load(bytes, { updateMetadata: false, ...extra });
+  const unreadable = () => new Error("This file could not be read as a PDF. It may be damaged.");
+  try {
+    return { doc: await load({}), encrypted: false };
+  } catch (error) {
+    if (!/encrypt/i.test(String(error))) throw unreadable();
+  }
+  try {
+    // Many "protected" files only restrict editing and open with no password.
+    return { doc: await load({ password: password ?? "" }), encrypted: true };
+  } catch (error) {
+    if (/password|encrypt/i.test(String(error))) throw new PasswordError(password !== undefined);
+    throw new Error("This PDF uses a kind of encryption that is not supported.");
+  }
+}
+
+/** True for what decryption leaves behind: old xref streams and the key dictionary. */
+function isEncryptionLeftover(object: unknown): boolean {
+  if (object instanceof PDFDict) return object.get(PDFName.of("Filter")) === PDFName.of("Standard");
+  // The parser keeps the old cross-reference stream as unreadable raw bytes.
+  if (!(object instanceof PDFInvalidObject)) return false;
+  const raw = new Uint8Array(object.sizeInBytes());
+  object.copyBytesInto(raw, 0);
+  return /\/Type\s*\/XRef/.test(new TextDecoder("latin1").decode(raw));
+}
+
+/**
+ * Saves a password-opened document as a plain one. Without `rewrite` the library
+ * appends to the original, still encrypted, bytes. Leftovers must go too: the old
+ * xref stream makes a later parser think the copy is encrypted, and the key
+ * dictionary holds password hashes.
+ */
+async function decryptedCopy(doc: PDFDocument): Promise<Uint8Array> {
+  for (const [ref, object] of doc.context.enumerateIndirectObjects()) {
+    if (isEncryptionLeftover(object)) doc.context.delete(ref);
+  }
+  return doc.save({ updateFieldAppearances: false, rewrite: true });
 }
 
 export async function ingestPdf(
   pdfjs: PdfJs,
-  source: Uint8Array,
-  options: Partial<Exclude<PdfJsDocumentOptions, string | URL | ArrayBuffer | undefined>> = {},
+  input: Uint8Array,
+  options: Partial<PdfJsDocumentOptions> = {},
+  password?: string,
 ): Promise<IngestResult> {
-  let doc: PDFDocument;
-  try {
-    doc = await PDFDocument.load(source, { updateMetadata: false });
-  } catch (error) {
-    const message = error instanceof Error ? error.message : String(error);
-    if (/encrypt/i.test(message)) {
-      throw new Error("This PDF is encrypted. Remove its password protection and try again.");
-    }
-    throw new Error("This file could not be read as a PDF. It may be damaged.");
+  const { doc, encrypted } = await open(input, password);
+  const warnings = new Set<string>();
+  // Work from a decrypted copy from here on.
+  const source = encrypted ? await decryptedCopy(doc) : input;
+  if (encrypted) {
+    warnings.add("Password protection and permissions are not applied to exports. Make sure you may edit this file.");
+  }
+  if (doc.catalog.lookupMaybe(PDFName.of("AcroForm"), PDFDict)?.has(PDFName.of("XFA"))) {
+    warnings.add("This form also has XFA data, which exports cannot keep. XFA-only features will be lost.");
+  }
+  const signed = isSigned(doc) && !encrypted;
+  if (isSigned(doc)) {
+    warnings.add(
+      signed
+        ? "This PDF is digitally signed. Fillable exports append changes so the signed content stays intact."
+        : "This PDF is signed and encrypted; exporting a decrypted copy invalidates the signature.",
+    );
   }
 
-  const warnings = new Set<string>();
+  const memos = signatureMemos(doc);
   const fields: FormField[] = [];
   const pages: PageGeometry[] = [];
   const converted = new Set<string>();
-  const signed = signedFields(doc);
-  if (signed.size) {
-    warnings.add("This PDF is digitally signed. Exporting a modified copy invalidates that signature.");
-  }
+  let scripted = false;
 
   // PDF.js takes ownership of the buffer it is given, so hand it a copy.
   const task = pdfjs.getDocument({ ...options, data: source.slice() });
@@ -204,9 +268,21 @@ export async function ingestPdf(
       pages.push(geometry);
       for (const annotation of (await page.getAnnotations()) as Widget[]) {
         if (annotation.subtype !== "Widget" || annotation.hidden || !/^\d+R\d*$/.test(annotation.id)) continue;
-        if (annotation.fieldType === "Sig" && signed.has(annotation.fieldName ?? "")) continue;
-        const field = toField(annotation, index, geometry, warnings);
+        const memo = memos.get(annotation.id);
+        let field: FormField | null;
+        if (memo) {
+          const rect = toRect(annotation, geometry);
+          field = rect && makeField("signature", { ...rect, ...memo, page: index, origin: annotation.id });
+        } else {
+          // A real digital signature stays on the page untouched.
+          if (annotation.fieldType === "Sig") {
+            const dict = doc.getForm().getFieldMaybe(annotation.fieldName ?? "")?.acroField.dict;
+            if (dict?.has(PDFName.of("V"))) continue;
+          }
+          field = toField(annotation, index, geometry);
+        }
         if (!field) continue;
+        scripted ||= !!annotation.actions;
         fields.push(field);
         converted.add(annotation.id);
       }
@@ -215,9 +291,13 @@ export async function ingestPdf(
     await task.destroy();
   }
 
-  if (!converted.size) return { bytes: source, pages, fields, warnings: [...warnings] };
+  const result = { source, pages, fields, imported: fields, signed, encrypted };
+  if (scripted) {
+    warnings.add("This form has scripts. Fillable exports keep them, but they do not run inside this editor.");
+  }
+  if (!converted.size) return { ...result, bytes: source, warnings: [...warnings] };
 
   removeConverted(doc, converted);
-  warnings.add("Existing form scripts (calculations, validation, formatting) are not carried over to exports.");
-  return { bytes: await doc.save({ updateFieldAppearances: false }), pages, fields, warnings: [...warnings] };
+  const bytes = await doc.save({ updateFieldAppearances: false, rewrite: true });
+  return { ...result, bytes, warnings: [...warnings] };
 }

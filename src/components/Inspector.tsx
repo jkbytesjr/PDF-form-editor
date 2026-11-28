@@ -1,10 +1,23 @@
 "use client";
 
-import { Copy, Plus, Trash2 } from "lucide-react";
+import {
+  AlignCenterHorizontal,
+  AlignCenterVertical,
+  AlignEndHorizontal,
+  AlignEndVertical,
+  AlignHorizontalSpaceAround,
+  AlignStartHorizontal,
+  AlignStartVertical,
+  AlignVerticalSpaceAround,
+  Copy,
+  Plus,
+  Trash2,
+} from "lucide-react";
 import { useId, useState, type ReactNode } from "react";
 import { useShallow } from "zustand/react/shallow";
+import type { Arrangement } from "@/lib/arrange";
 import { displaySize } from "@/lib/coords";
-import { FIELD_LABELS, sameField } from "@/lib/fields";
+import { FIELD_LABELS, sameField, selectedOptions } from "@/lib/fields";
 import type { FontFamily, FormField, TextAlign } from "@/lib/types";
 import { useFormStore } from "@/store/useFormStore";
 import { button, heading, input, panel } from "./ui";
@@ -88,7 +101,9 @@ function ColorRow({
   );
 }
 
-/** The options textarea keeps blank lines while typing; they are not saved. */
+const optionLine = (label: string, value = label) => (value === label ? label : `${label} | ${value}`);
+
+/** One option per line, "Label | value" when the submitted value differs. */
 function Options({ id, field }: { id: string; field: FormField }) {
   const [draft, setDraft] = useState<string | null>(null);
   return (
@@ -96,17 +111,26 @@ function Options({ id, field }: { id: string; field: FormField }) {
       id={id}
       rows={4}
       className={input}
-      value={draft ?? field.options.join("\n")}
+      value={draft ?? field.options.map((o, i) => optionLine(o, field.optionValues?.[i])).join("\n")}
       onChange={(e) => {
         setDraft(e.target.value);
-        const options = e.target.value.split("\n").map((o) => o.trim()).filter(Boolean);
-        useFormStore.getState().updateFields([field.id], { options }, `options:${field.id}`);
+        const parsed = e.target.value
+          .split("\n")
+          .map((line) => {
+            const [label, ...rest] = line.split(" | ");
+            return { label: label.trim(), value: rest.join(" | ").trim() || label.trim() };
+          })
+          .filter((o) => o.label);
+        const options = parsed.map((o) => o.label);
+        const optionValues = parsed.some((o) => o.value !== o.label) ? parsed.map((o) => o.value) : undefined;
+        useFormStore.getState().updateFields([field.id], { options, optionValues }, `options:${field.id}`);
       }}
       onBlur={() => {
         setDraft(null);
-        // Drop a default that is no longer one of the options.
-        if (field.defaultValue && !field.options.includes(field.defaultValue)) {
-          useFormStore.getState().setDefaultValue(field.id, "", `options:${field.id}`);
+        // Drop defaults that are no longer among the options.
+        const kept = selectedOptions(field.defaultValue).filter((v) => field.options.includes(v)).join("\n");
+        if (kept !== field.defaultValue) {
+          useFormStore.getState().setDefaultValue(field.id, kept, `options:${field.id}`);
         }
       }}
     />
@@ -135,6 +159,23 @@ function DefaultValue({ id, field }: { id: string; field: FormField }) {
       return (
         <select id={id} className={input} value={field.defaultValue} onChange={(e) => set(e.target.value)}>
           <option value="">(none)</option>
+          {field.options.map((o, i) => (
+            <option key={i} value={o}>
+              {o}
+            </option>
+          ))}
+        </select>
+      );
+    case "listbox":
+      return (
+        <select
+          id={id}
+          className={input}
+          multiple={field.multiSelect}
+          size={4}
+          value={field.multiSelect ? selectedOptions(field.defaultValue) : field.defaultValue}
+          onChange={(e) => set([...e.target.selectedOptions].map((o) => o.value).join("\n"))}
+        >
           {field.options.map((o, i) => (
             <option key={i} value={o}>
               {o}
@@ -179,6 +220,17 @@ function DefaultValue({ id, field }: { id: string; field: FormField }) {
       );
   }
 }
+
+const ARRANGEMENTS: [Arrangement, string, typeof Copy][] = [
+  ["left", "Align left", AlignStartVertical],
+  ["center", "Align centres", AlignCenterVertical],
+  ["right", "Align right", AlignEndVertical],
+  ["top", "Align top", AlignStartHorizontal],
+  ["middle", "Align middles", AlignCenterHorizontal],
+  ["bottom", "Align bottom", AlignEndHorizontal],
+  ["distributeX", "Distribute horizontally", AlignHorizontalSpaceAround],
+  ["distributeY", "Distribute vertically", AlignVerticalSpaceAround],
+];
 
 function Properties({ fields }: { fields: FormField[] }) {
   const document = useFormStore((s) => s.document);
@@ -249,13 +301,60 @@ function Properties({ fields }: { fields: FormField[] }) {
               </button>
             </>
           )}
-          {single.type === "dropdown" && (
+          {(single.type === "dropdown" || single.type === "listbox") && (
             <Row label="Options (one per line)">{(id) => <Options id={id} key={key} field={single} />}</Row>
+          )}
+          {single.type === "listbox" && (
+            <label className="flex items-center gap-1.5 text-xs">
+              <input
+                type="checkbox"
+                checked={!!single.multiSelect}
+                onChange={(e) =>
+                  update(
+                    {
+                      multiSelect: e.target.checked || undefined,
+                      ...(!e.target.checked && { defaultValue: selectedOptions(single.defaultValue)[0] ?? "" }),
+                    },
+                    "multi",
+                  )
+                }
+              />
+              Allow several choices
+            </label>
+          )}
+          {(single.type === "text" || single.type === "textarea") && (
+            <div className="grid grid-cols-[1fr_auto] items-end gap-2">
+              <Row label="Max length">
+                {(id) => (
+                  <Draft
+                    id={id}
+                    key={key}
+                    type="number"
+                    value={single.maxLength ? String(single.maxLength) : ""}
+                    onCommit={(v) => {
+                      const n = Math.floor(Number(v));
+                      update(n > 0 ? { maxLength: n } : { maxLength: undefined, comb: undefined }, "maxLength");
+                    }}
+                  />
+                )}
+              </Row>
+              {single.type === "text" && (
+                <label className="flex items-center gap-1.5 pb-1.5 text-xs" title="One character per box">
+                  <input
+                    type="checkbox"
+                    disabled={!single.maxLength}
+                    checked={!!single.comb}
+                    onChange={(e) => update({ comb: e.target.checked || undefined }, "comb")}
+                  />
+                  Comb
+                </label>
+              )}
+            </div>
           )}
           <Row label={single.type === "label" ? "Text" : "Default value"}>
             {(id) => <DefaultValue id={id} field={single} />}
           </Row>
-          {["text", "textarea", "dropdown", "date", "signature"].includes(single.type) && (
+          {["text", "textarea", "dropdown", "listbox", "date", "signature"].includes(single.type) && (
             <Row label="Placeholder / tooltip">
               {(id) => (
                 <input
@@ -267,6 +366,27 @@ function Properties({ fields }: { fields: FormField[] }) {
               )}
             </Row>
           )}
+        </section>
+      )}
+
+      {fields.length > 1 && (
+        <section>
+          <h3 className={`${heading} mb-2`}>Arrange</h3>
+          <div className="flex flex-wrap gap-1">
+            {ARRANGEMENTS.map(([how, label, Icon]) => (
+              <button
+                key={how}
+                type="button"
+                className={button}
+                title={label}
+                aria-label={label}
+                disabled={how.startsWith("distribute") && fields.length < 3}
+                onClick={() => store.arrangeSelected(how)}
+              >
+                <Icon size={13} />
+              </button>
+            ))}
+          </div>
         </section>
       )}
 
@@ -396,12 +516,12 @@ function Properties({ fields }: { fields: FormField[] }) {
   );
 }
 
-export default function Inspector() {
+export default function Inspector({ className = "" }: { className?: string }) {
   const mode = useFormStore((s) => s.mode);
   const selected = useFormStore(useShallow((s) => s.fields.filter((f) => s.selectedIds.includes(f.id))));
 
   return (
-    <aside className={`w-56 shrink-0 overflow-y-auto border-l lg:w-64 ${panel}`} aria-label="Properties">
+    <aside className={`w-64 shrink-0 overflow-y-auto border-l ${panel} ${className}`} aria-label="Properties">
       {mode === "design" && selected.length ? (
         <Properties fields={selected} />
       ) : (

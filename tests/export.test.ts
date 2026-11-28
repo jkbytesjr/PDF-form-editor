@@ -1,5 +1,6 @@
-import { PDFDocument, PDFName } from "pdf-lib";
+import { PDFDocument, PDFName } from "@cantoo/pdf-lib";
 import * as pdfjs from "pdfjs-dist/legacy/build/pdf.mjs";
+import { readFile } from "node:fs/promises";
 import { describe, expect, it } from "vitest";
 import { blankGeometry, createBlankPdf } from "@/lib/blank";
 import { exportFlattened, exportInteractive } from "@/lib/export";
@@ -25,6 +26,8 @@ const sample = (): FormField[] => [
   makeField("label", { name: "title", x: 50, y: 20, defaultValue: "Application" }),
 ];
 
+const loadFont = async (file: string) => new Uint8Array(await readFile(`public/fonts/${file}`));
+
 async function textOf(bytes: Uint8Array, pageNumber = 1) {
   const standardFontDataUrl = new URL("../node_modules/pdfjs-dist/standard_fonts/", import.meta.url).pathname;
   const task = pdfjs.getDocument({ data: bytes.slice(), standardFontDataUrl: decodeURI(standardFontDataUrl) });
@@ -36,7 +39,8 @@ async function textOf(bytes: Uint8Array, pageNumber = 1) {
 }
 
 async function setup(pages: PageGeometry[] = blankGeometry("A4", 2)) {
-  return { pages, bytes: await createBlankPdf(pages) };
+  const bytes = await createBlankPdf(pages);
+  return { pages, bytes, input: { source: bytes, bytes, pages, imported: [], signed: false } };
 }
 
 const strip = (f: FormField) => ({
@@ -48,8 +52,8 @@ const strip = (f: FormField) => ({
 
 describe("export pipelines", () => {
   it("creates real AcroForm fields that can be detected again", async () => {
-    const { bytes, pages } = await setup();
-    const out = await exportInteractive(bytes, pages, sample());
+    const { input } = await setup();
+    const out = await exportInteractive(input, sample());
     expect(out.warnings).toEqual([]);
 
     const form = (await PDFDocument.load(out.bytes)).getForm();
@@ -72,19 +76,20 @@ describe("export pipelines", () => {
     expect(found["country:Yes"]).toMatchObject({ type: "dropdown", defaultValue: "NZ", options: ["ZA", "NZ"] });
     expect(found["dob:Yes"].type).toBe("date");
     expect(found["sig_empty:Yes"]).toMatchObject({ type: "signature", required: true });
-    // The signed button stays part of the page; nothing converted is left behind.
-    expect((await textOf(again.bytes)).widgets.map((w) => w.fieldName)).toEqual(["sig"]);
+    // Our signature button is recognised again, picture and all.
+    expect(found["sig:Yes"]).toMatchObject({ type: "signature", defaultValue: PNG });
+    expect((await textOf(again.bytes)).widgets).toEqual([]);
 
     // Re-exporting an imported document must not collide or duplicate fields.
-    const second = await exportInteractive(again.bytes, again.pages, again.fields);
+    const second = await exportInteractive(again, again.fields);
     expect(second.warnings).toEqual([]);
     const names = (await PDFDocument.load(second.bytes)).getForm().getFields().map((f) => f.getName());
     expect(names.sort()).toEqual(["agree", "country", "dob", "full.name", "notes", "plan", "sig", "sig_empty"]);
   });
 
   it("flattens everything into page content", async () => {
-    const { bytes, pages } = await setup();
-    const out = await exportFlattened(bytes, pages, sample());
+    const { input } = await setup();
+    const out = await exportFlattened(input, sample());
     const { text, widgets } = await textOf(out.bytes);
     expect(widgets).toEqual([]);
     for (const expected of ["Application", "Ada Lovelace", "line one", "line two", "NZ", "1815-12-10"]) {
@@ -93,28 +98,29 @@ describe("export pipelines", () => {
     expect((await PDFDocument.load(out.bytes)).catalog.has(PDFName.of("AcroForm"))).toBe(false);
   });
 
-  it("keeps an untouched signature when flattening a re-opened export", async () => {
-    const { bytes, pages } = await setup();
-    const first = await exportInteractive(bytes, pages, sample());
-    const again = await ingestPdf(pdfjs, first.bytes);
-    const out = await exportFlattened(again.bytes, again.pages, again.fields);
+  it("bakes form elements it does not convert when flattening", async () => {
+    const doc = await PDFDocument.create();
+    const page = doc.addPage([300, 300]);
+    doc.getForm().createButton("push").addToPage("Press", page, { x: 20, y: 20, width: 80, height: 30 });
+    const again = await ingestPdf(pdfjs, await doc.save());
+    const out = await exportFlattened(again, again.fields);
     expect(out.warnings).toEqual([]);
     expect((await textOf(out.bytes)).widgets).toEqual([]);
-    const page = (await PDFDocument.load(out.bytes)).getPage(0);
-    expect(page.node.Resources()?.toString()).toContain("Baked");
+    const flat = (await PDFDocument.load(out.bytes)).getPage(0);
+    expect(flat.node.Resources()?.toString()).toContain("Baked");
   });
 
   it.each([90, 180, 270] as const)("places widgets correctly on a %i degree page", async (rotation) => {
-    const { bytes, pages } = await setup([{ viewBox: [0, 0, 595, 842], rotation }]);
+    const { input } = await setup([{ viewBox: [0, 0, 595, 842], rotation }]);
     const fields = [makeField("text", { name: "a", x: 40, y: 70, value: "hello" })];
-    const out = await exportInteractive(bytes, pages, fields);
+    const out = await exportInteractive(input, fields);
     const again = await ingestPdf(pdfjs, out.bytes);
     expect(again.fields.map(strip)).toEqual(fields.map(strip));
   });
 
   it("merges same-named fields and renames clashes between types", async () => {
-    const { bytes, pages } = await setup();
-    const out = await exportInteractive(bytes, pages, [
+    const { input } = await setup();
+    const out = await exportInteractive(input, [
       makeField("text", { name: "x", y: 10 }),
       makeField("text", { name: "x", y: 50, page: 1 }),
       makeField("checkbox", { name: "x", y: 90 }),
@@ -124,14 +130,32 @@ describe("export pipelines", () => {
     expect(out.warnings).toHaveLength(1);
   });
 
-  it("replaces characters the standard fonts cannot encode instead of failing", async () => {
-    const { bytes, pages } = await setup();
-    const fields = [makeField("text", { name: "u", value: "héllo 漢字 😀" })];
+  it("embeds fallback fonts for text the standard fonts cannot encode", async () => {
+    const { input } = await setup();
+    const value = "Zoë Ωλ Привет 漢字 한국 ✅";
+    const fields = [makeField("text", { name: "u", value, width: 400 })];
+
+    const flat = await exportFlattened(input, fields, loadFont);
+    expect(flat.warnings).toEqual([]);
+    const { text } = await textOf(flat.bytes);
+    for (const word of ["Zoë", "Ωλ", "Привет", "漢字", "한국"]) expect(text).toContain(word);
+
+    const fill = await exportInteractive(input, fields, loadFont);
+    // The value is stored verbatim even though one field can only use one font.
+    expect((await PDFDocument.load(fill.bytes)).getForm().getTextField("u").getText()).toBe(value);
+  }, 60_000);
+
+  it("draws shaped and right-to-left scripts without failing", async () => {
+    const { input } = await setup();
+    const fields = ["مرحبا 123", "שלום", "สวัสดี", "नमस्ते", "😀"].map((value, i) =>
+      makeField("text", { name: `s${i}`, y: 40 * i, value }),
+    );
     for (const run of [exportInteractive, exportFlattened]) {
-      const out = await run(bytes, pages, fields);
-      expect(out.warnings[0]).toContain('became "?"');
+      const out = await run(input, fields, loadFont);
+      expect(out.bytes.length).toBeGreaterThan(1000);
+      expect(out.warnings.join()).not.toContain('became "?"');
     }
-  });
+  }, 60_000);
 
   it("rejects files that are not PDFs", async () => {
     await expect(ingestPdf(pdfjs, new TextEncoder().encode("nope"))).rejects.toThrow(/could not be read/);

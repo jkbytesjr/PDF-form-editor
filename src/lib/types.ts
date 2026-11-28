@@ -4,6 +4,7 @@ export type FieldType =
   | "checkbox"
   | "radio"
   | "dropdown"
+  | "listbox"
   | "signature"
   | "date"
   | "label";
@@ -54,13 +55,32 @@ export interface FormField extends Rect {
   /** Value submitted by a radio button or checkbox when selected. */
   exportValue: string;
   maxLength?: number;
+  /** One character per cell; needs maxLength. */
+  comb?: boolean;
+  /** List boxes only; the value is then newline separated. */
+  multiSelect?: boolean;
+  /** Export values parallel to `options`, when they differ from the labels. */
+  optionValues?: string[];
+  /** Widget reference in the source PDF, for fields that came from it. */
+  origin?: string;
 }
 
-export interface LoadedDocument {
+export interface PdfSource {
+  /** The opened PDF (decrypted), still containing its form fields. */
+  source: Uint8Array;
+  /** The same PDF with the editable fields stripped; used to render and flatten. */
+  bytes: Uint8Array;
+  pages: PageGeometry[];
+  /** The fields exactly as detected, to know what the user changed. */
+  imported: FormField[];
+  /** Digitally signed: exports append to the file instead of rewriting it. */
+  signed: boolean;
+}
+
+export interface LoadedDocument extends PdfSource {
   /** Changes every time a document is opened. */
   key: string;
   fileName: string;
-  /** The PDF with all editable fields stripped out; used to render and export. */
-  bytes: Uint8Array;
-  pages: PageGeometry[];
+  /** Was password protected; such documents are never autosaved. */
+  encrypted: boolean;
 }

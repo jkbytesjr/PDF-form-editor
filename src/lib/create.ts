@@ -1,0 +1,266 @@
+// Adding new AcroForm fields (or new widgets of existing ones).
+import {
+  PDFArray,
+  PDFButton,
+  PDFCheckBox,
+  PDFDict,
+  PDFDocument,
+  PDFDropdown,
+  PDFField,
+  PDFFont,
+  PDFHexString,
+  PDFName,
+  PDFOptionList,
+  PDFPage,
+  PDFRadioGroup,
+  PDFString,
+  PDFTextField,
+  PDFWidgetAnnotation,
+  TextAlignment,
+  degrees,
+} from "@cantoo/pdf-lib";
+import { screenToPdfCoords } from "./coords";
+import { color, hexComponents } from "./draw";
+import { effectiveValue, selectedOptions } from "./fields";
+import type { Fonts } from "./fonts";
+import type { FormField, PageGeometry, Rect } from "./types";
+import { name as key, setChoiceOptions, setChoiceValue, writeSignatureMemo } from "./widgets";
+
+export interface Target {
+  doc: PDFDocument;
+  fonts: Fonts;
+  pages: PageGeometry[];
+  /** Returns a free field name based on the wanted one. */
+  allocate: (wanted: string) => string;
+}
+
+export function widgetPlace(target: Target, f: FormField) {
+  const geometry = target.pages[f.page];
+  return { geometry, rect: screenToPdfCoords(f, geometry), page: target.doc.getPages()[f.page] };
+}
+
+export function setAppearanceString(dict: PDFDict, field: FormField, font: PDFFont) {
+  const [r, g, b] = hexComponents(field.textColor).map((n) => +n.toFixed(4));
+  const fontName = PDFName.of(font.name).toString();
+  dict.set(key("DA"), PDFString.of(`${fontName} ${field.fontSize} Tf ${r} ${g} ${b} rg`));
+}
+
+export const alignment = (f: FormField) =>
+  f.align === "center" ? TextAlignment.Center : f.align === "right" ? TextAlignment.Right : TextAlignment.Left;
+
+/** All the text a field may have to display, to pick its font. */
+export function displayText(f: FormField): string {
+  if (f.type === "dropdown" || f.type === "listbox") return [...f.options, effectiveValue(f)].join(" ");
+  return effectiveValue(f);
+}
+
+function widgetOptions(f: FormField, rect: Rect, geometry: PageGeometry, font?: PDFFont) {
+  // Keys are always present: pdf-lib treats a missing colour as "use a default".
+  return {
+    ...rect,
+    ...(font && { font }),
+    rotate: degrees(geometry.rotation),
+    textColor: color(f.textColor),
+    borderColor: f.borderColor ? color(f.borderColor) : undefined,
+    backgroundColor: f.backgroundColor ? color(f.backgroundColor) : undefined,
+    borderWidth: f.borderColor ? 1 : 0,
+  };
+}
+
+/** Sets the exact rectangle (pdf-lib's addToPage pads it by the border) and tooltip. */
+function settle(field: PDFField, f: FormField, rect: Rect): PDFWidgetAnnotation {
+  const widgets = field.acroField.getWidgets();
+  const widget = widgets[widgets.length - 1];
+  widget.setRectangle(rect);
+  if (f.placeholder) widget.dict.set(key("TU"), PDFHexString.fromText(f.placeholder));
+  return widget;
+}
+
+function applyFlags(field: PDFField, f: FormField) {
+  if (f.required) field.enableRequired();
+  if (f.readOnly) field.enableReadOnly();
+  if (f.placeholder) field.acroField.dict.set(key("TU"), PDFHexString.fromText(f.placeholder));
+}
+
+/** pdf-lib has no API for creating signature fields, so build the dictionary. */
+function addSignatureField(target: Target, page: PDFPage, fieldName: string, rect: Rect, f: FormField) {
+  const { doc } = target;
+  const dict = doc.context.obj({
+    Type: "Annot",
+    Subtype: "Widget",
+    FT: "Sig",
+    Rect: [rect.x, rect.y, rect.x + rect.width, rect.y + rect.height],
+    F: 4,
+    P: page.ref,
+    Ff: (f.readOnly ? 1 : 0) | (f.required ? 2 : 0),
+  });
+  dict.set(key("T"), PDFHexString.fromText(fieldName));
+  if (f.placeholder) dict.set(key("TU"), PDFHexString.fromText(f.placeholder));
+  const mk = doc.context.obj({});
+  if (f.borderColor) mk.set(key("BC"), doc.context.obj(hexComponents(f.borderColor)));
+  if (f.backgroundColor) mk.set(key("BG"), doc.context.obj(hexComponents(f.backgroundColor)));
+  dict.set(key("MK"), mk);
+  const ref = doc.context.register(dict);
+  page.node.addAnnot(ref);
+  const acroForm = doc.getForm().acroForm.dict;
+  let fields = acroForm.lookup(key("Fields"));
+  if (!(fields instanceof PDFArray)) {
+    fields = doc.context.obj([]);
+    acroForm.set(key("Fields"), fields);
+  }
+  (fields as PDFArray).push(ref);
+}
+
+/**
+ * A drawn signature becomes a locked image button that remembers it was a
+ * signature (so this editor can reopen it); an empty one a real signature field.
+ */
+async function createSignatures(target: Target, group: FormField[], fieldName: string) {
+  const { doc } = target;
+  for (const [i, f] of group.entries()) {
+    const { page, rect, geometry } = widgetPlace(target, f);
+    const value = effectiveValue(f);
+    const widgetName = i === 0 ? fieldName : target.allocate(fieldName);
+    if (!value) {
+      addSignatureField(target, page, widgetName, rect, f);
+      continue;
+    }
+    const button: PDFButton = doc.getForm().createButton(widgetName);
+    const font = await target.fonts.forField("", "Helvetica", f.name);
+    button.addToPage("", page, {
+      ...widgetOptions(f, rect, geometry, font),
+      borderColor: undefined,
+      backgroundColor: undefined,
+      borderWidth: 0,
+    });
+    const widget = settle(button, f, rect);
+    await button.setImage(await doc.embedPng(value));
+    button.enableReadOnly();
+    const { required, readOnly, borderColor, backgroundColor, textColor, placeholder, name } = f;
+    writeSignatureMemo(doc, widget.dict, {
+      defaultValue: value, required, readOnly, borderColor, backgroundColor, textColor, placeholder, name,
+    });
+  }
+}
+
+/**
+ * Writes one field made of `group`'s widgets. With `existing`, the widgets are
+ * added to that field and its value and settings are left alone.
+ */
+export async function createField(target: Target, group: FormField[], existing?: PDFField) {
+  const { doc, fonts } = target;
+  const form = doc.getForm();
+  const first = group[0];
+  const fieldName = existing?.getName() ?? target.allocate(first.name);
+  if (!existing && fieldName !== first.name) {
+    fonts.warnings.add(`Field "${first.name}" was exported as "${fieldName}" to keep names unique.`);
+  }
+  if (first.type === "signature") return createSignatures(target, group, fieldName);
+
+  const value = effectiveValue(first);
+  const font = await fonts.forField(group.map(displayText).join(" "), first.fontFamily, first.name);
+
+  const addWidgets = (field: PDFTextField | PDFDropdown | PDFOptionList) => {
+    for (const f of group) {
+      const { page, rect, geometry } = widgetPlace(target, f);
+      field.addToPage(page, widgetOptions(f, rect, geometry, font));
+      setAppearanceString(settle(field, f, rect).dict, f, font);
+    }
+  };
+
+  switch (first.type) {
+    case "text":
+    case "textarea":
+    case "date": {
+      if (existing instanceof PDFTextField) {
+        addWidgets(existing);
+        existing.updateAppearances(font);
+        break;
+      }
+      const input = form.createTextField(fieldName);
+      if (first.type === "textarea") input.enableMultiline();
+      let text = value.replace(/\r\n?/g, "\n");
+      if (first.type !== "textarea") text = text.replace(/\n/g, " ");
+      if (first.maxLength) {
+        input.setMaxLength(first.maxLength);
+        text = text.slice(0, first.maxLength);
+        if (first.comb && first.type === "text") input.enableCombing();
+      }
+      input.setText(text || undefined);
+      input.setAlignment(alignment(first));
+      addWidgets(input);
+      setAppearanceString(input.acroField.dict, first, font);
+      applyFlags(input, first);
+      if (first.type === "date") {
+        // Makes Acrobat-compatible viewers treat the field as a date.
+        const script = (js: string) => doc.context.obj({ S: "JavaScript", JS: PDFString.of(js) });
+        input.acroField.dict.set(
+          key("AA"),
+          doc.context.obj({
+            F: script('AFDate_FormatEx("yyyy-mm-dd");'),
+            K: script('AFDate_KeystrokeEx("yyyy-mm-dd");'),
+          }),
+        );
+      }
+      input.updateAppearances(font);
+      break;
+    }
+    case "dropdown":
+    case "listbox": {
+      if (existing instanceof PDFDropdown || existing instanceof PDFOptionList) {
+        addWidgets(existing);
+        existing.updateAppearances(font);
+        break;
+      }
+      const choice = first.type === "dropdown" ? form.createDropdown(fieldName) : form.createOptionList(fieldName);
+      if (choice instanceof PDFOptionList && first.multiSelect) choice.enableMultiselect();
+      choice.setOptions(first.options);
+      addWidgets(choice);
+      setAppearanceString(choice.acroField.dict, first, font);
+      applyFlags(choice, first);
+      const chosen = selectedOptions(value).filter((v) => first.options.includes(v));
+      // Draw with labels selected, then store the export values.
+      if (chosen.length) {
+        const labels = chosen.map((c) => PDFHexString.fromText(c));
+        choice.acroField.dict.set(key("V"), labels.length === 1 ? labels[0] : doc.context.obj(labels));
+      }
+      choice.updateAppearances(font);
+      setChoiceOptions(doc, choice.acroField.dict, first);
+      setChoiceValue(doc, choice.acroField.dict, first, chosen);
+      break;
+    }
+    case "checkbox": {
+      const box = existing instanceof PDFCheckBox ? existing : form.createCheckBox(fieldName);
+      for (const f of group) {
+        const { page, rect, geometry } = widgetPlace(target, f);
+        box.addToPage(page, widgetOptions(f, rect, geometry));
+        settle(box, f, rect);
+      }
+      if (!existing) {
+        if (group.some((f) => effectiveValue(f) === "on")) box.check();
+        else box.uncheck();
+        applyFlags(box, first);
+      }
+      box.updateAppearances();
+      break;
+    }
+    case "radio": {
+      const radio = existing instanceof PDFRadioGroup ? existing : form.createRadioGroup(fieldName);
+      const values: string[] = [];
+      for (const [i, f] of group.entries()) {
+        const option = f.exportValue || `Choice ${i + 1}`;
+        values.push(option);
+        const { page, rect, geometry } = widgetPlace(target, f);
+        radio.addOptionToPage(option, page, widgetOptions(f, rect, geometry));
+        settle(radio, f, rect);
+      }
+      const checked = group.findIndex((f) => effectiveValue(f) === "on");
+      if (checked >= 0) radio.select(values[checked]);
+      if (!existing) applyFlags(radio, first);
+      radio.updateAppearances();
+      break;
+    }
+  }
+}
+
+export type { PDFField };

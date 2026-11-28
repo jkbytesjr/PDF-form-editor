@@ -15,16 +15,46 @@ function confirmDiscard(): boolean {
   return fields === savedFields || window.confirm("Discard unsaved changes to the current form?");
 }
 
-async function openBytes(bytes: Uint8Array, fileName: string) {
-  const [{ ingestPdf }, { loadPdfJs, documentOptions }] = await Promise.all([import("./ingest"), import("./pdfjs")]);
-  const result = await ingestPdf(await loadPdfJs(), bytes, documentOptions);
+export async function openBytes(data: Uint8Array, fileName: string, password?: string) {
+  const [{ ingestPdf, PasswordError }, { loadPdfJs, documentOptions }] = await Promise.all([
+    import("./ingest"),
+    import("./pdfjs"),
+  ]);
   const store = useFormStore.getState();
-  store.openDocument({ key: createId(), fileName, bytes: result.bytes, pages: result.pages }, result.fields);
-  if (result.fields.length) {
-    store.notify("info", `Detected ${result.fields.length} existing form field(s).`);
+  try {
+    const result = await ingestPdf(await loadPdfJs(), data, documentOptions, password);
+    const { source, bytes, pages, imported, signed, encrypted, fields, warnings } = result;
+    store.openDocument({ key: createId(), fileName, source, bytes, pages, imported, signed, encrypted }, fields);
+    if (fields.length) store.notify("info", `Detected ${fields.length} existing form field(s).`);
+    warnings.forEach((w) => store.notify("warning", w));
+  } catch (error) {
+    if (!(error instanceof PasswordError)) throw error;
+    store.setLocked({ data, fileName, wrong: error.wrong });
   }
-  result.warnings.forEach((w) => store.notify("warning", w));
 }
+
+export async function unlock(password: string) {
+  const { locked, notify, setLocked } = useFormStore.getState();
+  if (!locked) return;
+  try {
+    await openBytes(locked.data, locked.fileName, password);
+  } catch (error) {
+    setLocked(null);
+    notify("error", message(error));
+  }
+}
+
+/** A document without any form of its own, such as a blank one. */
+const plain = (bytes: Uint8Array, pages: PageGeometry[], fileName: string) => ({
+  key: createId(),
+  fileName,
+  source: bytes,
+  bytes,
+  pages,
+  imported: [],
+  signed: false,
+  encrypted: false,
+});
 
 export async function newBlankDocument(size: PageSizeName, count: number) {
   if (!confirmDiscard()) return;
@@ -45,10 +75,7 @@ async function loadProjectFile(file: File) {
   if (!store.document) {
     const bytes = await createBlankPdf(project.pages);
     const fields = project.fields.filter((f) => f.page < project.pages.length);
-    store.openDocument(
-      { key: createId(), fileName: `${baseName(file.name)}.pdf`, bytes, pages: project.pages },
-      fields,
-    );
+    store.openDocument(plain(bytes, project.pages, `${baseName(file.name)}.pdf`), fields);
     return;
   }
 
@@ -88,9 +115,12 @@ export async function exportPdf(kind: "interactive" | "flattened") {
   const { document, fields, notify, markSaved } = useFormStore.getState();
   if (!document) return;
   try {
-    const { exportInteractive, exportFlattened } = await import("./export");
+    const [{ exportInteractive, exportFlattened }, { fetchFont }] = await Promise.all([
+      import("./export"),
+      import("./assets"),
+    ]);
     const run = kind === "interactive" ? exportInteractive : exportFlattened;
-    const { bytes, warnings } = await run(document.bytes, document.pages, fields);
+    const { bytes, warnings } = await run(document, fields, fetchFont);
     const suffix = kind === "interactive" ? "fillable" : "flattened";
     downloadFile(bytes, `${baseName(document.fileName)}-${suffix}.pdf`, "application/pdf");
     markSaved();
@@ -110,11 +140,11 @@ export async function exportPdf(kind: "interactive" | "flattened") {
   }
 }
 
-export function saveProject() {
+export function saveProject(answers: boolean) {
   const { document, fields, markSaved } = useFormStore.getState();
   if (!document) return;
   downloadFile(
-    serializeProject(document.pages, fields),
+    serializeProject(document.pages, fields, { answers }),
     `${baseName(document.fileName)}.project.json`,
     "application/json",
   );

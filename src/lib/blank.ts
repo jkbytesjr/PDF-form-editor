@@ -1,4 +1,4 @@
-import { PDFDocument } from "pdf-lib";
+import { PDFDocument } from "@cantoo/pdf-lib";
 import type { PageGeometry } from "./types";
 
 export const PAGE_SIZES = {

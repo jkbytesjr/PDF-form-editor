@@ -30,7 +30,12 @@ export default function PdfCanvas({ pdf, pageIndex, scale }: Props) {
   }, []);
 
   useEffect(() => {
-    if (!visible) return;
+    // Give memory back for pages far from view; large documents depend on it.
+    const canvas = ref.current;
+    if (!visible) {
+      if (canvas) canvas.width = canvas.height = 0;
+      return;
+    }
     let cancelled = false;
     let task: RenderTask | undefined;
     (async () => {
@@ -46,7 +51,6 @@ export default function PdfCanvas({ pdf, pageIndex, scale }: Props) {
       buffer.height = Math.floor(viewport.height);
       task = page.render({ canvas: buffer, viewport });
       await task.promise;
-      const canvas = ref.current;
       if (cancelled || !canvas) return;
       canvas.width = buffer.width;
       canvas.height = buffer.height;

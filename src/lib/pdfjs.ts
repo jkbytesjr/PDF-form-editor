@@ -1,8 +1,10 @@
 // Browser-only. PDF.js touches DOM globals at import time, so load it lazily.
 // The "legacy" build carries polyfills for browsers a release or two behind.
+import { BASE_PATH } from "./assets";
+
 type PdfJs = typeof import("pdfjs-dist");
 
-const ASSETS = "/pdfjs/";
+const ASSETS = `${BASE_PATH}/pdfjs/`;
 let loading: Promise<PdfJs> | null = null;
 
 export function loadPdfJs(): Promise<PdfJs> {

@@ -1,4 +1,4 @@
-import { PDFDocument } from "pdf-lib";
+import { PDFDocument } from "@cantoo/pdf-lib";
 import { describe, expect, it } from "vitest";
 import { displaySize, pdfToScreenCoords, screenToPdfCoords, viewToPdfMatrix } from "@/lib/coords";
 import type { PageGeometry, Rotation } from "@/lib/types";

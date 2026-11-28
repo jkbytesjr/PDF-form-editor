@@ -6,6 +6,8 @@ import {
   FilePlus2,
   FileUp,
   Moon,
+  PanelLeft,
+  PanelRight,
   PenTool,
   Redo2,
   Save,
@@ -14,8 +16,9 @@ import {
   Sun,
   Undo2,
 } from "lucide-react";
-import { useRef } from "react";
+import { useRef, useState } from "react";
 import { exportPdf, openFile, saveProject } from "@/lib/actions";
+import { clearSession } from "@/lib/autosave";
 import { useFormStore } from "@/store/useFormStore";
 import { button, panel, primaryButton } from "./ui";
 
@@ -32,9 +35,13 @@ function newDocument() {
   const { fields, savedFields, closeDocument } = useFormStore.getState();
   if (fields !== savedFields && !window.confirm("Discard unsaved changes to the current form?")) return;
   closeDocument();
+  void clearSession();
 }
 
-export default function Header() {
+export type Drawer = "fields" | "properties" | null;
+
+export default function Header({ drawer, onDrawer }: { drawer: Drawer; onDrawer: (next: Drawer) => void }) {
+  const [answers, setAnswers] = useState(false);
   const hasDocument = useFormStore((s) => !!s.document);
   const fileName = useFormStore((s) => s.document?.fileName);
   const mode = useFormStore((s) => s.mode);
@@ -64,6 +71,22 @@ export default function Header() {
   return (
     <header className={`flex flex-wrap items-center gap-x-4 gap-y-2 border-b px-3 py-2 ${panel}`}>
       <div className="flex items-center gap-1.5">
+        <button
+          className={`${button} md:hidden`}
+          aria-label="Fields and pages"
+          aria-pressed={drawer === "fields"}
+          onClick={() => onDrawer(drawer === "fields" ? null : "fields")}
+        >
+          <PanelLeft size={14} />
+        </button>
+        <button
+          className={`${button} md:hidden`}
+          aria-label="Field properties"
+          aria-pressed={drawer === "properties"}
+          onClick={() => onDrawer(drawer === "properties" ? null : "properties")}
+        >
+          <PanelRight size={14} />
+        </button>
         {hasDocument && (
           <button className={button} onClick={newDocument} title="Start over">
             <FilePlus2 size={14} /> New
@@ -106,9 +129,13 @@ export default function Header() {
           <FileJson size={14} /> Load JSON
         </button>
         {fileInput(jsonInput, "application/json,.json", "Load project file")}
-        <button className={button} disabled={!hasDocument} onClick={saveProject}>
+        <button className={button} disabled={!hasDocument} onClick={() => saveProject(answers)}>
           <Save size={14} /> Save JSON
         </button>
+        <label className="flex items-center gap-1 text-[11px] text-zinc-500" title="Include what was typed in Fill mode">
+          <input type="checkbox" checked={answers} onChange={(e) => setAnswers(e.target.checked)} />
+          with answers
+        </label>
         <button className={button} disabled={!hasDocument} onClick={() => void exportPdf("flattened")}>
           <Stamp size={14} /> Flattened PDF
         </button>

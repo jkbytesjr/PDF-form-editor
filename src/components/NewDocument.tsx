@@ -1,10 +1,37 @@
 "use client";
 
 import { FilePlus2, FileUp } from "lucide-react";
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { newBlankDocument, openFile } from "@/lib/actions";
+import { clearSession, loadSession, type Session } from "@/lib/autosave";
 import { PAGE_SIZES, type PageSizeName } from "@/lib/blank";
-import { input, primaryButton } from "./ui";
+import { useFormStore } from "@/store/useFormStore";
+import { button, input, primaryButton } from "./ui";
+
+function Restore() {
+  const [session, setSession] = useState<Session>();
+  useEffect(() => {
+    void loadSession().then(setSession);
+  }, []);
+  if (!session) return null;
+  return (
+    <div className="mb-4 flex flex-wrap items-center gap-2 rounded-xl border border-indigo-300 bg-indigo-50 p-3 text-xs dark:border-indigo-800 dark:bg-indigo-950">
+      <span className="min-w-0 flex-1 break-words">
+        Unfinished work on <b>{session.document.fileName}</b> from {new Date(session.savedAt).toLocaleString()}, saved in
+        this browser only.
+      </span>
+      <button
+        className={primaryButton}
+        onClick={() => useFormStore.getState().openDocument(session.document, session.fields)}
+      >
+        Restore
+      </button>
+      <button className={button} onClick={() => void clearSession().then(() => setSession(undefined))}>
+        Discard
+      </button>
+    </div>
+  );
+}
 
 export default function NewDocument() {
   const [size, setSize] = useState<PageSizeName>("A4");
@@ -16,6 +43,7 @@ export default function NewDocument() {
     <div className="m-auto w-full max-w-2xl p-6">
       <h1 className="mb-1 text-center text-xl font-semibold">PDF Form Editor</h1>
       <p className="mb-6 text-center text-sm text-zinc-500">Everything runs in your browser. Files are never uploaded.</p>
+      <Restore />
       <div className="grid gap-4 sm:grid-cols-2">
         <label className={`${card} cursor-pointer border-dashed border-2 hover:border-indigo-500`}>
           <FileUp className="text-indigo-500" size={32} />

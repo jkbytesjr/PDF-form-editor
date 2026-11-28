@@ -3,6 +3,7 @@
 import type { PDFDocumentProxy } from "pdfjs-dist";
 import { Minus, Plus } from "lucide-react";
 import { useEffect, useRef } from "react";
+import { displaySize } from "@/lib/coords";
 import { MAX_ZOOM, MIN_ZOOM, useFormStore } from "@/store/useFormStore";
 import NewDocument from "./NewDocument";
 import PageView from "./PageView";
@@ -41,6 +42,22 @@ export default function Workspace({ pdf }: { pdf: PDFDocumentProxy | null }) {
     return () => root.removeEventListener("wheel", onWheel);
   }, [document]);
 
+  const fitWidth = () => {
+    const root = scroller.current;
+    const page = document?.pages[currentPage];
+    // 48px is the padding around the pages.
+    if (root && page) setZoom((root.clientWidth - 48) / displaySize(page).width);
+  };
+
+  // Small screens start with the page fitted instead of cut off.
+  useEffect(() => {
+    const root = scroller.current;
+    const page = document?.pages[0];
+    if (!root || !page) return;
+    const fit = (root.clientWidth - 48) / displaySize(page).width;
+    useFormStore.getState().setZoom(Math.min(1, fit));
+  }, [document]);
+
   if (!document) {
     return (
       <main className="flex min-w-0 flex-1 overflow-auto">
@@ -68,7 +85,7 @@ export default function Workspace({ pdf }: { pdf: PDFDocumentProxy | null }) {
         </div>
       </div>
       <div className="absolute bottom-3 left-1/2 flex -translate-x-1/2 items-center gap-2 whitespace-nowrap rounded-lg border border-zinc-200 bg-white/95 px-2 py-1 text-xs shadow-lg dark:border-zinc-700 dark:bg-zinc-900/95">
-        <span className="tabular-nums text-zinc-500">
+        <span className="hidden tabular-nums text-zinc-500 sm:inline">
           Page {currentPage + 1} / {document.pages.length}
         </span>
         <button className={button} aria-label="Zoom out" disabled={zoom <= MIN_ZOOM} onClick={() => setZoom(zoom - 0.1)}>
@@ -82,13 +99,16 @@ export default function Workspace({ pdf }: { pdf: PDFDocumentProxy | null }) {
           step={5}
           value={Math.round(zoom * 100)}
           onChange={(e) => setZoom(Number(e.target.value) / 100)}
-          className="w-24 accent-indigo-600"
+          className="w-16 accent-indigo-600 sm:w-24"
         />
         <button className={button} aria-label="Zoom in" disabled={zoom >= MAX_ZOOM} onClick={() => setZoom(zoom + 0.1)}>
           <Plus size={12} />
         </button>
         <button className={`${button} w-14 tabular-nums`} title="Reset to 100%" onClick={() => setZoom(1)}>
           {Math.round(zoom * 100)}%
+        </button>
+        <button className={button} onClick={fitWidth}>
+          Fit
         </button>
       </div>
     </main>

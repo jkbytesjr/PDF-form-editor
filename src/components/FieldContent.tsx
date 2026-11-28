@@ -2,7 +2,7 @@
 
 import { Check, ChevronDown, PenLine } from "lucide-react";
 import type { CSSProperties } from "react";
-import { effectiveValue } from "@/lib/fields";
+import { effectiveValue, selectedOptions } from "@/lib/fields";
 import type { FormField } from "@/lib/types";
 import { useFormStore } from "@/store/useFormStore";
 import { FONT_STACKS } from "./ui";
@@ -104,6 +104,19 @@ export default function FieldContent({ field, zoom, fill }: { field: FormField; 
     }
   }
 
+  if (field.type === "listbox" && !live) {
+    const chosen = new Set(selectedOptions(value));
+    return (
+      <div className="h-full w-full overflow-hidden" style={box}>
+        {field.options.map((o, i) => (
+          <div key={i} className={`whitespace-pre ${chosen.has(o) ? "bg-blue-200" : ""}`} style={text}>
+            {o}
+          </div>
+        ))}
+      </div>
+    );
+  }
+
   if (live) {
     const common = {
       "aria-label": label,
@@ -111,6 +124,23 @@ export default function FieldContent({ field, zoom, fill }: { field: FormField; 
       className: "h-full w-full outline-none focus:ring-2 focus:ring-indigo-500",
       style: { ...box, ...text },
     };
+    if (field.type === "listbox") {
+      return (
+        <select
+          {...common}
+          multiple={field.multiSelect}
+          size={Math.max(2, field.options.length)}
+          value={field.multiSelect ? selectedOptions(value) : value}
+          onChange={(e) => setValue(field.id, [...e.target.selectedOptions].map((o) => o.value).join("\n"))}
+        >
+          {field.options.map((o, i) => (
+            <option key={i} value={o}>
+              {o}
+            </option>
+          ))}
+        </select>
+      );
+    }
     if (field.type === "dropdown") {
       return (
         <select {...common} value={value} onChange={(e) => setValue(field.id, e.target.value)}>
@@ -132,7 +162,36 @@ export default function FieldContent({ field, zoom, fill }: { field: FormField; 
     if (field.type === "textarea") {
       return <textarea {...entry} className={`${common.className} resize-none`} onChange={(e) => type(e.target.value)} />;
     }
-    return <input {...entry} type={field.type === "date" ? "date" : "text"} onChange={(e) => type(e.target.value)} />;
+    // Comb fields: spread the characters over their cells while typing.
+    const comb: CSSProperties =
+      field.comb && field.maxLength
+        ? {
+            fontFamily: FONT_STACKS.Courier,
+            letterSpacing: `calc(${(field.width * zoom) / field.maxLength}px - 1ch)`,
+            paddingLeft: `calc(${(field.width * zoom) / field.maxLength / 2}px - 0.5ch)`,
+            paddingRight: 0,
+          }
+        : {};
+    return (
+      <input
+        {...entry}
+        style={{ ...entry.style, ...comb }}
+        type={field.type === "date" ? "date" : "text"}
+        onChange={(e) => type(e.target.value)}
+      />
+    );
+  }
+
+  if (field.comb && field.maxLength && value) {
+    return (
+      <div className="flex h-full w-full items-center overflow-hidden" style={box}>
+        {Array.from({ length: field.maxLength }, (_, i) => (
+          <span key={i} className="flex-1 text-center" style={{ ...text, padding: 0 }}>
+            {[...value][i] ?? ""}
+          </span>
+        ))}
+      </div>
+    );
   }
 
   const shown = value || field.placeholder || (field.type === "date" ? "yyyy-mm-dd" : "");

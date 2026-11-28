@@ -3,11 +3,13 @@
 import { useEffect, useState, type DragEvent } from "react";
 import { openFile } from "@/lib/actions";
 import { useFormStore } from "@/store/useFormStore";
-import Header from "./Header";
+import Header, { type Drawer } from "./Header";
 import Inspector from "./Inspector";
 import Notices from "./Notices";
+import PasswordDialog from "./PasswordDialog";
 import Sidebar from "./Sidebar";
 import SignatureModal from "./SignatureModal";
+import { useAutosave } from "./useAutosave";
 import { usePdf } from "./usePdf";
 import { useShortcuts } from "./useShortcuts";
 import Workspace from "./Workspace";
@@ -19,6 +21,20 @@ export default function Editor() {
   const pdf = usePdf(document);
   const [dropping, setDropping] = useState(false);
   useShortcuts();
+  useAutosave();
+  // On narrow screens the side panels open over the page, one at a time.
+  const [drawer, setDrawer] = useState<Drawer>(null);
+  const side = (which: Drawer) =>
+    `${drawer === which ? "flex absolute inset-y-0 z-40 shadow-2xl" : "hidden"} md:static md:flex md:shadow-none`;
+
+  // Choosing a field type means the next tap should land on the page.
+  useEffect(
+    () =>
+      useFormStore.subscribe((state, previous) => {
+        if (state.activeTool && state.activeTool !== previous.activeTool) setDrawer(null);
+      }),
+    [],
+  );
 
   useEffect(() => {
     const warn = (event: BeforeUnloadEvent) => {
@@ -48,11 +64,11 @@ export default function Editor() {
         if (file) void openFile(file);
       }}
     >
-      <Header />
-      <div className="flex min-h-0 flex-1">
-        <Sidebar pdf={pdf} />
+      <Header drawer={drawer} onDrawer={setDrawer} />
+      <div className="relative flex min-h-0 flex-1">
+        <Sidebar pdf={pdf} className={`left-0 ${side("fields")}`} />
         <Workspace pdf={pdf} />
-        <Inspector />
+        <Inspector className={`right-0 ${side("properties")} md:block`} />
       </div>
       {dropping && (
         <div className="pointer-events-none absolute inset-2 z-40 grid place-items-center rounded-xl border-4 border-dashed border-indigo-500 bg-indigo-500/10 text-sm font-semibold text-indigo-600">
@@ -60,6 +76,7 @@ export default function Editor() {
         </div>
       )}
       <SignatureModal />
+      <PasswordDialog />
       <Notices />
     </div>
   );

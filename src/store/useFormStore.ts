@@ -1,6 +1,7 @@
 import { create } from "zustand";
 import { clampRect, displaySize } from "@/lib/coords";
 import { applyValue, createId, makeField, uniqueName } from "@/lib/fields";
+import { arrange, type Arrangement } from "@/lib/arrange";
 import type { EditorMode, FieldType, FormField, LoadedDocument, Rect } from "@/lib/types";
 import { withHistory, type HistorySlice } from "./history";
 
@@ -26,9 +27,13 @@ export interface FormState extends HistorySlice<FormField[]> {
   activeTool: FieldType | null;
   signingId: string | null;
   notices: Notice[];
+  /** A protected file waiting for its password. */
+  locked: { data: Uint8Array; fileName: string; wrong: boolean } | null;
 
   openDocument(document: LoadedDocument, fields: FormField[]): void;
   closeDocument(): void;
+  setLocked(locked: FormState["locked"]): void;
+  arrangeSelected(how: Arrangement): void;
   replaceFields(fields: FormField[]): void;
   markSaved(): void;
 
@@ -74,6 +79,7 @@ function cloneFields(sources: FormField[], existing: FormField[], page?: number,
     const target = page ?? source.page;
     const moved = { ...source, id: createId(), name, page: target, x: source.x + 10, y: source.y + 10 };
     delete moved.value;
+    delete moved.origin;
     return pages ? { ...moved, ...clampRect(moved, pages[target]) } : moved;
   });
 }
@@ -91,6 +97,7 @@ export const useFormStore = create<FormState>()(
     activeTool: null,
     signingId: null,
     notices: [],
+    locked: null,
 
     openDocument(document, fields) {
       set({
@@ -102,6 +109,7 @@ export const useFormStore = create<FormState>()(
         currentPage: 0,
         activeTool: null,
         signingId: null,
+        locked: null,
         // Messages about the previous document no longer apply.
         notices: [],
       });
@@ -111,6 +119,14 @@ export const useFormStore = create<FormState>()(
       const fields: FormField[] = [];
       set({ document: null, fields, savedFields: fields, selectedIds: [], mode: "design", activeTool: null });
       get().clearHistory();
+    },
+    setLocked(locked) {
+      set({ locked });
+    },
+    arrangeSelected(how) {
+      const { fields, selectedIds } = get();
+      const rects = arrange(fields.filter((f) => selectedIds.includes(f.id)), how);
+      if (rects.size) get().setRects(rects);
     },
     replaceFields(fields) {
       set({ fields, selectedIds: [] });
@@ -156,6 +172,7 @@ export const useFormStore = create<FormState>()(
       while (used.has(`Choice ${n}`)) n++;
       const next = { ...last, id: createId(), exportValue: `Choice ${n}`, defaultValue: "" };
       delete next.value;
+      delete next.origin;
       next.y = last.y + last.height + 8;
       Object.assign(next, clampRect(next, document.pages[next.page]));
       set({ fields: [...fields, next], selectedIds: [next.id] });

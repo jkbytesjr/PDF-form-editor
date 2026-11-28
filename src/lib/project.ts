@@ -9,18 +9,20 @@ export interface Project {
   fields: FormField[];
 }
 
-/** A template stores layout and defaults, not what was typed in Fill mode. */
-export function serializeProject(pages: PageGeometry[], fields: FormField[]): string {
+/** Stores layout and defaults; what was typed in Fill mode only on request. */
+export function serializeProject(pages: PageGeometry[], fields: FormField[], { answers = false } = {}): string {
   const clean = fields.map((f) => {
     const copy: Partial<FormField> = { ...f };
-    delete copy.value;
+    if (!answers) delete copy.value;
     delete copy.id;
+    // Ties to one particular source PDF mean nothing in a template.
+    delete copy.origin;
     return copy;
   });
   return JSON.stringify({ format: FORMAT, version: VERSION, pages, fields: clean }, null, 2);
 }
 
-const TYPES: FieldType[] = ["text", "textarea", "checkbox", "radio", "dropdown", "signature", "date", "label"];
+const TYPES: FieldType[] = ["text", "textarea", "checkbox", "radio", "dropdown", "listbox", "signature", "date", "label"];
 const FONTS: FontFamily[] = ["Helvetica", "Times", "Courier"];
 const ALIGNS: TextAlign[] = ["left", "center", "right"];
 const HEX = /^#[0-9a-f]{6}$/i;
@@ -52,8 +54,14 @@ function parseField(raw: unknown): FormField {
   const type = raw.type as FieldType;
   const base = makeField(type);
   let defaultValue = str(raw.defaultValue, base.defaultValue);
+  let value = typeof raw.value === "string" ? raw.value : undefined;
   // Only inline PNGs, so a template can never make the page load a remote URL.
-  if (type === "signature" && !defaultValue.startsWith("data:image/png;base64,")) defaultValue = "";
+  if (type === "signature") {
+    const inline = (v: string) => v.startsWith("data:image/png;base64,");
+    if (!inline(defaultValue)) defaultValue = "";
+    if (value !== undefined && !inline(value)) value = "";
+  }
+  const strings = (v: unknown) => (Array.isArray(v) ? v.filter((o): o is string => typeof o === "string") : undefined);
   return {
     ...base,
     id: createId(),
@@ -73,7 +81,11 @@ function parseField(raw: unknown): FormField {
     borderColor: raw.borderColor === null ? null : color(raw.borderColor, base.borderColor),
     backgroundColor: raw.backgroundColor === null ? null : color(raw.backgroundColor, base.backgroundColor),
     align: ALIGNS.includes(raw.align as TextAlign) ? (raw.align as TextAlign) : "left",
-    options: Array.isArray(raw.options) ? raw.options.filter((o): o is string => typeof o === "string") : base.options,
+    options: strings(raw.options) ?? base.options,
+    optionValues: strings(raw.optionValues),
+    ...(value !== undefined && { value }),
+    comb: raw.comb === true || undefined,
+    multiSelect: raw.multiSelect === true || undefined,
     exportValue: str(raw.exportValue, base.exportValue),
     maxLength: num(raw.maxLength, 0) > 0 ? Math.floor(num(raw.maxLength, 0)) : undefined,
   };
