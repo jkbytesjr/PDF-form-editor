@@ -2,6 +2,7 @@ import { create } from "zustand";
 import { clampRect, displaySize } from "@/lib/coords";
 import { applyValue, createId, makeField, uniqueName } from "@/lib/fields";
 import { arrange, type Arrangement } from "@/lib/arrange";
+import { recalculate } from "@/lib/calc";
 import type { EditorMode, FieldType, FormField, LoadedDocument, Rect } from "@/lib/types";
 import { withHistory, type HistorySlice } from "./history";
 
@@ -33,10 +34,15 @@ export interface FormState extends HistorySlice<FormField[]> {
   openDocument(document: LoadedDocument, fields: FormField[]): void;
   closeDocument(): void;
   setLocked(locked: FormState["locked"]): void;
+  /** Which export is waiting for the user to choose a password. */
+  protecting: "interactive" | "flattened" | null;
+  setProtecting(kind: FormState["protecting"]): void;
   arrangeSelected(how: Arrangement): void;
   replaceFields(fields: FormField[]): void;
   markSaved(): void;
 
+  /** Adds prepared fields (from auto-detection) as one undo step. */
+  addFields(fields: FormField[]): void;
   addField(type: FieldType, page: number, centerX: number, centerY: number): void;
   addRadioOption(id: string): void;
   updateFields(ids: string[], patch: Partial<FormField>, coalesce?: string): void;
@@ -101,6 +107,7 @@ export const useFormStore = create<FormState>()(
     signingId: null,
     notices: [],
     locked: null,
+    protecting: null,
 
     openDocument(document, fields) {
       set({
@@ -122,6 +129,9 @@ export const useFormStore = create<FormState>()(
       set({ document: null, fields: NO_FIELDS, savedFields: NO_FIELDS, selectedIds: [], mode: "design", activeTool: null });
       get().clearHistory();
     },
+    setProtecting(protecting) {
+      set({ protecting });
+    },
     setLocked(locked) {
       set({ locked });
     },
@@ -137,6 +147,10 @@ export const useFormStore = create<FormState>()(
       set({ savedFields: get().fields });
     },
 
+    addFields(added) {
+      if (!added.length) return;
+      set({ fields: [...get().fields, ...added], selectedIds: added.map((f) => f.id), activeTool: null });
+    },
     addField(type, page, centerX, centerY) {
       const { document, fields } = get();
       if (!document?.pages[page]) return;
@@ -182,14 +196,15 @@ export const useFormStore = create<FormState>()(
     updateFields(ids, patch, coalesce) {
       const target = new Set(ids);
       set(
-        (state) => ({
-          fields: state.fields.map((f) => {
+        (state) => {
+          const next = state.fields.map((f) => {
             if (!target.has(f.id)) return f;
-            const next = { ...f, ...patch };
-            const page = state.document?.pages[next.page];
-            return page ? { ...next, ...clampRect(next, page) } : next;
-          }),
-        }),
+            const changed = { ...f, ...patch };
+            const page = state.document?.pages[changed.page];
+            return page ? { ...changed, ...clampRect(changed, page) } : changed;
+          });
+          return { fields: "calculation" in patch ? recalculate(state.fields, next) : next };
+        },
         { coalesce },
       );
     },
@@ -200,10 +215,12 @@ export const useFormStore = create<FormState>()(
       );
     },
     setValue(id, value, coalesce) {
-      set((state) => ({ fields: applyValue(state.fields, id, "value", value) }), { coalesce });
+      set((state) => ({ fields: recalculate(state.fields, applyValue(state.fields, id, "value", value)) }), { coalesce });
     },
     setDefaultValue(id, value, coalesce) {
-      set((state) => ({ fields: applyValue(state.fields, id, "defaultValue", value) }), { coalesce });
+      set((state) => ({ fields: recalculate(state.fields, applyValue(state.fields, id, "defaultValue", value)) }), {
+        coalesce,
+      });
     },
     deleteSelected() {
       const selected = new Set(get().selectedIds);

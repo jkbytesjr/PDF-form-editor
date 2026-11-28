@@ -16,6 +16,30 @@ import { Fonts, type FontLoader } from "./fonts";
 import { groupKey, patchSourceFields } from "./patch";
 import type { FormField, PdfSource } from "./types";
 
+export interface ExportOptions {
+  loadFont?: FontLoader;
+  /** Encrypts the output (AES-256); anyone opening it must type this. */
+  password?: string;
+}
+
+/** Everything stays permitted for whoever knows the password. */
+function protect(doc: PDFDocument, password: string) {
+  const random = crypto.getRandomValues(new Uint8Array(24));
+  doc.encrypt({
+    userPassword: password,
+    ownerPassword: Array.from(random, (b) => b.toString(16).padStart(2, "0")).join(""),
+    permissions: {
+      printing: "highResolution",
+      modifying: true,
+      copying: true,
+      annotating: true,
+      fillingForms: true,
+      contentAccessibility: true,
+      documentAssembly: true,
+    },
+  });
+}
+
 export interface ExportResult {
   bytes: Uint8Array;
   warnings: string[];
@@ -58,14 +82,25 @@ function registerFormFonts(doc: PDFDocument, fonts: Fonts) {
 export async function exportInteractive(
   input: PdfSource,
   fields: FormField[],
-  loadFont?: FontLoader,
+  { loadFont, password }: ExportOptions = {},
 ): Promise<ExportResult> {
   const { pages, imported, signed } = input;
+  if (signed && password) {
+    throw new Error("A signed PDF cannot be password protected without breaking its signature.");
+  }
   // A signed file is only appended to, which keeps the signed bytes intact.
-  const doc = await PDFDocument.load(input.source, { updateMetadata: false, forIncrementalUpdate: signed });
+  const doc = await PDFDocument.load(input.source, {
+    updateMetadata: false,
+    forIncrementalUpdate: signed,
+    // Removing XFA is not an allowed change to a signed file.
+    preserveXFA: signed,
+  });
   const warnings = new Set<string>();
   const fonts = new Fonts(doc, loadFont, warnings);
   const form = doc.getForm();
+  if (signed && doc.catalog.lookupMaybe(PDFName.of("AcroForm"), PDFDict)?.has(PDFName.of("XFA"))) {
+    warnings.add("XFA data was left untouched to respect the signature; XFA viewers may not show your changes.");
+  }
   const sourceNames = new Set(imported.map((f) => f.origin));
   const target: Target = {
     doc,
@@ -99,6 +134,7 @@ export async function exportInteractive(
   if (signed) {
     warnings.add("The signed original was preserved; viewers will report that changes were made after signing.");
   }
+  if (password) protect(doc, password);
   // Appearances are already generated; letting save() redo them would reset fonts.
   return { bytes: await doc.save({ updateFieldAppearances: false, rewrite: !signed }), warnings: [...warnings] };
 }
@@ -171,7 +207,7 @@ function bakeRemainingWidgets(doc: PDFDocument, warnings: Set<string>) {
 export async function exportFlattened(
   input: PdfSource,
   fields: FormField[],
-  loadFont?: FontLoader,
+  { loadFont, password }: ExportOptions = {},
 ): Promise<ExportResult> {
   const { pages, signed } = input;
   const doc = await PDFDocument.load(input.bytes, { updateMetadata: false });
@@ -186,6 +222,7 @@ export async function exportFlattened(
     }
   }
   if (signed) warnings.add("Flattening rewrites the file, so the original digital signature is no longer valid.");
+  if (password) protect(doc, password);
   // A full rewrite, so nothing that was removed lingers in the file.
   return { bytes: await doc.save({ updateFieldAppearances: false, rewrite: true }), warnings: [...warnings] };
 }

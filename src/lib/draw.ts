@@ -97,7 +97,7 @@ interface Placed {
   y: number;
 }
 
-async function layoutText(fonts: Fonts, field: FormField, value: string): Promise<Placed[]> {
+export async function layoutText(fonts: Fonts, field: FormField, value: string): Promise<Placed[]> {
   const size = field.fontSize;
   const runsFor = (text: string) => fonts.runs(text, field.fontFamily, field.name);
   const text = value.replace(/\r\n?/g, "\n").replace(/\t/g, "    ");

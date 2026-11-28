@@ -1,7 +1,7 @@
 // Browser-only workflows that tie the store to the PDF libraries.
 import { useFormStore } from "@/store/useFormStore";
 import { blankGeometry, createBlankPdf, type PageSizeName } from "./blank";
-import { createId } from "./fields";
+import { createId, makeField, uniqueName } from "./fields";
 import { baseName, downloadFile } from "./files";
 import { parseProject, serializeProject } from "./project";
 import type { FormField, PageGeometry } from "./types";
@@ -111,7 +111,7 @@ export async function openFile(file: File) {
   }
 }
 
-export async function exportPdf(kind: "interactive" | "flattened") {
+export async function exportPdf(kind: "interactive" | "flattened", password?: string) {
   const { document, fields, notify, markSaved } = useFormStore.getState();
   if (!document) return;
   try {
@@ -120,7 +120,7 @@ export async function exportPdf(kind: "interactive" | "flattened") {
       import("./assets"),
     ]);
     const run = kind === "interactive" ? exportInteractive : exportFlattened;
-    const { bytes, warnings } = await run(document, fields, fetchFont);
+    const { bytes, warnings } = await run(document, fields, { loadFont: fetchFont, password });
     const suffix = kind === "interactive" ? "fillable" : "flattened";
     downloadFile(bytes, `${baseName(document.fileName)}-${suffix}.pdf`, "application/pdf");
     markSaved();
@@ -149,4 +149,61 @@ export function saveProject(answers: boolean) {
     "application/json",
   );
   markSaved();
+}
+
+/** Suggests fields from the page drawings and adds them as one undoable step. */
+export async function detectFlatFields() {
+  const { document, notify } = useFormStore.getState();
+  if (!document) return;
+  try {
+    const [{ loadPdfJs, documentOptions }, { pageDrawing }, { detectFields, nameFrom }] = await Promise.all([
+      import("./pdfjs"),
+      import("./pageDrawing"),
+      import("./detect"),
+    ]);
+    const pdfjs = await loadPdfJs();
+    const task = pdfjs.getDocument({ ...documentOptions, data: document.bytes.slice() });
+    const suggested: FormField[] = [];
+    try {
+      const pdf = await task.promise;
+      for (let index = 0; index < pdf.numPages; index++) {
+        const drawing = await pageDrawing(pdfjs, await pdf.getPage(index + 1), document.pages[index]);
+        const existing = useFormStore.getState().fields;
+        const names = [...existing, ...suggested].map((f) => f.name);
+        for (const s of detectFields(drawing, existing.filter((f) => f.page === index))) {
+          const stem = nameFrom(s.label, s.type);
+          const name = names.includes(stem) || stem === s.type ? uniqueName(stem, names) : stem;
+          names.push(name);
+          const { type, x, y, width, height } = s;
+          // Detected boxes are already printed on the page, so add no frame.
+          suggested.push(
+            makeField(type, {
+              page: index,
+              x,
+              y,
+              width,
+              height,
+              name,
+              borderColor: null,
+              backgroundColor: null,
+              fontSize: Math.max(7, Math.min(12, Math.round(height * 0.65))),
+            }),
+          );
+        }
+      }
+    } finally {
+      await task.destroy();
+    }
+    // The document may have changed while pages were being read.
+    if (useFormStore.getState().document?.key !== document.key) return;
+    useFormStore.getState().addFields(suggested);
+    notify(
+      "info",
+      suggested.length
+        ? `Suggested ${suggested.length} field(s). Check them; Undo removes them all.`
+        : "No fields found. Scanned pages have no drawing to read.",
+    );
+  } catch (error) {
+    notify("error", `Detection failed: ${message(error)}`);
+  }
 }

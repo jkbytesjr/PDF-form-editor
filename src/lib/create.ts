@@ -19,6 +19,8 @@ import {
   TextAlignment,
   degrees,
 } from "@cantoo/pdf-lib";
+import { mixedAppearance } from "./appearance";
+import { calculationScript } from "./calc";
 import { screenToPdfCoords } from "./coords";
 import { color, hexComponents } from "./draw";
 import { effectiveValue, selectedOptions } from "./fields";
@@ -47,6 +49,40 @@ export function setAppearanceString(dict: PDFDict, field: FormField, font: PDFFo
 
 export const alignment = (f: FormField) =>
   f.align === "center" ? TextAlignment.Center : f.align === "right" ? TextAlignment.Right : TextAlignment.Left;
+
+/** Attaches (or removes) the calculation script and its calculation-order entry. */
+export function setCalculation(doc: PDFDocument, field: PDFField, f: FormField) {
+  const acroForm = doc.getForm().acroForm.dict;
+  const dict = field.acroField.dict;
+  let actions = dict.lookup(key("AA"));
+  if (!(actions instanceof PDFDict)) actions = doc.context.obj({});
+  let order = acroForm.lookup(key("CO"));
+  if (!(order instanceof PDFArray)) order = doc.context.obj([]);
+  const list = order as PDFArray;
+  for (let i = list.size() - 1; i >= 0; i--) if (list.get(i) === field.ref) list.remove(i);
+  if (f.calculation) {
+    (actions as PDFDict).set(
+      key("C"),
+      doc.context.obj({ S: "JavaScript", JS: PDFHexString.fromText(calculationScript(f.calculation)) }),
+    );
+    dict.set(key("AA"), actions as PDFDict);
+    list.push(field.ref);
+  } else {
+    (actions as PDFDict).delete(key("C"));
+  }
+  if (list.size()) acroForm.set(key("CO"), list);
+  else acroForm.delete(key("CO"));
+}
+
+/** Repaints text widgets whose content spans fonts that one field cannot name. */
+export async function paintMixed(target: Target, widgets: [PDFWidgetAnnotation, FormField][]) {
+  for (const [widget, f] of widgets) {
+    const value = effectiveValue(f);
+    if (await target.fonts.needsRuns(value, f.fontFamily)) {
+      await mixedAppearance(target.doc, target.fonts, widget, f, target.pages[f.page], value);
+    }
+  }
+}
 
 /** All the text a field may have to display, to pick its font. */
 export function displayText(f: FormField): string {
@@ -172,9 +208,12 @@ export async function createField(target: Target, group: FormField[], existing?:
     case "text":
     case "textarea":
     case "date": {
+      const painted = (field: PDFTextField): [PDFWidgetAnnotation, FormField][] =>
+        field.acroField.getWidgets().slice(-group.length).map((w, i) => [w, group[i]]);
       if (existing instanceof PDFTextField) {
         addWidgets(existing);
         existing.updateAppearances(font);
+        await paintMixed(target, painted(existing));
         break;
       }
       const input = form.createTextField(fieldName);
@@ -202,7 +241,9 @@ export async function createField(target: Target, group: FormField[], existing?:
           }),
         );
       }
+      if (first.calculation) setCalculation(doc, input, first);
       input.updateAppearances(font);
+      await paintMixed(target, painted(input));
       break;
     }
     case "dropdown":

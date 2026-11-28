@@ -28,6 +28,14 @@ export interface PageGeometry {
   rotation: Rotation;
 }
 
+export type CalculationOp = "SUM" | "PRD" | "AVG" | "MIN" | "MAX";
+
+export interface Calculation {
+  op: CalculationOp;
+  /** Names of the fields that feed the result. */
+  sources: string[];
+}
+
 /**
  * x/y/width/height are in "page space": PDF points (72 DPI), top-left origin,
  * relative to the page as displayed (cropped and rotated) at 100% zoom.
@@ -61,6 +69,8 @@ export interface FormField extends Rect {
   multiSelect?: boolean;
   /** Export values parallel to `options`, when they differ from the labels. */
   optionValues?: string[];
+  /** The value is computed from other fields. */
+  calculation?: Calculation;
   /** Widget reference in the source PDF, for fields that came from it. */
   origin?: string;
 }

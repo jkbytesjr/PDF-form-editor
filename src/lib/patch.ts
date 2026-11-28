@@ -16,7 +16,15 @@ import {
   PDFTextField,
   PDFWidgetAnnotation,
 } from "@cantoo/pdf-lib";
-import { alignment, displayText, setAppearanceString, widgetPlace, type Target } from "./create";
+import {
+  alignment,
+  displayText,
+  paintMixed,
+  setAppearanceString,
+  setCalculation,
+  widgetPlace,
+  type Target,
+} from "./create";
 import { hexComponents } from "./draw";
 import { effectiveValue, selectedOptions } from "./fields";
 import type { FormField } from "./types";
@@ -172,6 +180,9 @@ async function update(target: Target, field: PDFField, pairs: Pair[]) {
     }
   }
 
+  const calculation = changed("calculation");
+  if (calculation) setCalculation(doc, field, calculation.now);
+
   const value = edited((p) => effectiveValue(p.before) !== effectiveValue(p.now));
   const fallback = edited((p) => p.before.defaultValue !== p.now.defaultValue);
 
@@ -254,6 +265,11 @@ async function update(target: Target, field: PDFField, pairs: Pair[]) {
     dict.set(key("V"), stored);
   } else {
     typed.updateAppearances(font);
+  }
+  if (field instanceof PDFTextField) {
+    // Linked widgets share the value that was just written.
+    const text = effectiveValue((value ?? first).now);
+    await paintMixed(target, pairs.map(({ at, now }) => [at.widget, { ...now, value: text }]));
   }
 }
 

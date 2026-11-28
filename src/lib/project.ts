@@ -1,5 +1,5 @@
 import { createId, makeField } from "./fields";
-import type { FieldType, FontFamily, FormField, PageGeometry, TextAlign } from "./types";
+import type { CalculationOp, FieldType, FontFamily, FormField, PageGeometry, TextAlign } from "./types";
 
 const FORMAT = "pdf-form-editor";
 const VERSION = 1;
@@ -61,6 +61,7 @@ function parseField(raw: unknown): FormField {
     if (!inline(defaultValue)) defaultValue = "";
     if (value !== undefined && !inline(value)) value = "";
   }
+  const calc = isRecord(raw.calculation) ? raw.calculation : null;
   const strings = (v: unknown) => (Array.isArray(v) ? v.filter((o): o is string => typeof o === "string") : undefined);
   return {
     ...base,
@@ -86,6 +87,10 @@ function parseField(raw: unknown): FormField {
     ...(value !== undefined && { value }),
     comb: raw.comb === true || undefined,
     multiSelect: raw.multiSelect === true || undefined,
+    ...(calc &&
+      ["SUM", "PRD", "AVG", "MIN", "MAX"].includes(calc.op as string) && {
+        calculation: { op: calc.op as CalculationOp, sources: strings(calc.sources) ?? [] },
+      }),
     exportValue: str(raw.exportValue, base.exportValue),
     maxLength: num(raw.maxLength, 0) > 0 ? Math.floor(num(raw.maxLength, 0)) : undefined,
   };

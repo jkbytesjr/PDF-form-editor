@@ -135,12 +135,12 @@ describe("export pipelines", () => {
     const value = "Zoë Ωλ Привет 漢字 한국 ✅";
     const fields = [makeField("text", { name: "u", value, width: 400 })];
 
-    const flat = await exportFlattened(input, fields, loadFont);
+    const flat = await exportFlattened(input, fields, { loadFont });
     expect(flat.warnings).toEqual([]);
     const { text } = await textOf(flat.bytes);
     for (const word of ["Zoë", "Ωλ", "Привет", "漢字", "한국"]) expect(text).toContain(word);
 
-    const fill = await exportInteractive(input, fields, loadFont);
+    const fill = await exportInteractive(input, fields, { loadFont });
     // The value is stored verbatim even though one field can only use one font.
     expect((await PDFDocument.load(fill.bytes)).getForm().getTextField("u").getText()).toBe(value);
   }, 60_000);
@@ -151,7 +151,7 @@ describe("export pipelines", () => {
       makeField("text", { name: `s${i}`, y: 40 * i, value }),
     );
     for (const run of [exportInteractive, exportFlattened]) {
-      const out = await run(input, fields, loadFont);
+      const out = await run(input, fields, { loadFont });
       expect(out.bytes.length).toBeGreaterThan(1000);
       expect(out.warnings.join()).not.toContain('became "?"');
     }

@@ -17,8 +17,9 @@ import { useId, useState, type ReactNode } from "react";
 import { useShallow } from "zustand/react/shallow";
 import type { Arrangement } from "@/lib/arrange";
 import { displaySize } from "@/lib/coords";
+import { CALCULATION_LABELS } from "@/lib/calc";
 import { FIELD_LABELS, sameField, selectedOptions } from "@/lib/fields";
-import type { FontFamily, FormField, TextAlign } from "@/lib/types";
+import type { CalculationOp, FontFamily, FormField, TextAlign } from "@/lib/types";
 import { useFormStore } from "@/store/useFormStore";
 import { button, heading, input, panel } from "./ui";
 
@@ -350,6 +351,55 @@ function Properties({ fields }: { fields: FormField[] }) {
                 </label>
               )}
             </div>
+          )}
+          {single.type === "text" && (
+            <>
+              <Row label="Calculate">
+                {(id) => (
+                  <select
+                    id={id}
+                    className={input}
+                    value={single.calculation?.op ?? ""}
+                    onChange={(e) => {
+                      const op = e.target.value as CalculationOp | "";
+                      update(
+                        { calculation: op ? { op, sources: single.calculation?.sources ?? [] } : undefined },
+                        "calculation",
+                      );
+                    }}
+                  >
+                    <option value="">Nothing</option>
+                    {Object.entries(CALCULATION_LABELS).map(([op, label]) => (
+                      <option key={op} value={op}>
+                        {label} of…
+                      </option>
+                    ))}
+                  </select>
+                )}
+              </Row>
+              {single.calculation && (
+                <Row label="Field names, comma separated">
+                  {(id) => (
+                    <Draft
+                      id={id}
+                      key={key}
+                      value={single.calculation!.sources.join(", ")}
+                      onCommit={(v) =>
+                        update(
+                          {
+                            calculation: {
+                              op: single.calculation!.op,
+                              sources: v.split(",").map((s) => s.trim()).filter((s) => s && s !== single.name),
+                            },
+                          },
+                          "sources",
+                        )
+                      }
+                    />
+                  )}
+                </Row>
+              )}
+            </>
           )}
           <Row label={single.type === "label" ? "Text" : "Default value"}>
             {(id) => <DefaultValue id={id} field={single} />}

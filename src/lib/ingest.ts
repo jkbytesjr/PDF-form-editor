@@ -1,4 +1,5 @@
 import { PDFDict, PDFDocument, PDFInvalidObject, PDFName, PDFRef } from "@cantoo/pdf-lib";
+import { parseCalculation } from "./calc";
 import { pdfToScreenCoords } from "./coords";
 import { createId, makeField } from "./fields";
 import type { FieldType, FontFamily, FormField, PageGeometry, PdfSource, Rotation, TextAlign } from "./types";
@@ -75,10 +76,11 @@ function toRect(widget: Widget, page: PageGeometry) {
 
 function toField(widget: Widget, pageIndex: number, page: PageGeometry): FormField | null {
   const name = widget.fieldName || `field_${widget.id}`;
+  const actions = new Map(widget.actions instanceof Map ? widget.actions : Object.entries(widget.actions ?? {}));
+  const script = [...actions.values()].flat().join(" ");
+  const calculation = parseCalculation((actions.get("Calculate") ?? []).join("\n"));
   let type: FieldType;
   if (widget.fieldType === "Tx") {
-    const actions = widget.actions ?? {};
-    const script = (actions instanceof Map ? [...actions.values()] : Object.values(actions)).flat().join(" ");
     type = /AFDate_/.test(script) ? "date" : widget.multiLine ? "textarea" : "text";
   } else if (widget.fieldType === "Btn") {
     if (widget.pushButton) return null;
@@ -137,6 +139,7 @@ function toField(widget: Widget, pageIndex: number, page: PageGeometry): FormFie
     backgroundColor: hex(widget.backgroundColor),
     align: (["left", "center", "right"] as TextAlign[])[widget.textAlignment ?? 0] ?? "left",
     maxLength: widget.maxLen && widget.maxLen > 0 ? widget.maxLen : undefined,
+    calculation: type === "text" ? calculation : undefined,
   });
 }
 
@@ -293,7 +296,9 @@ export async function ingestPdf(
 
   const result = { source, pages, fields, imported: fields, signed, encrypted };
   if (scripted) {
-    warnings.add("This form has scripts. Fillable exports keep them, but they do not run inside this editor.");
+    warnings.add(
+      "This form has scripts. Fillable exports keep them; inside this editor only sums, products, averages, minimums and maximums are calculated.",
+    );
   }
   if (!converted.size) return { ...result, bytes: source, warnings: [...warnings] };
 

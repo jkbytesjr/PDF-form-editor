@@ -1,5 +1,6 @@
 import { PDFDocument, PDFFont, StandardFonts } from "@cantoo/pdf-lib";
 import fontkit from "@cantoo/fontkit";
+import { levelsOf, visualOrder, type Leveled } from "./bidi";
 import type { FontFamily } from "./types";
 
 /** Returns the bytes of a bundled font file such as "NotoSans.ttf". */
@@ -33,8 +34,6 @@ const FALLBACKS: Fallback[] = [
   { file: "NotoSans.ttf", matches: /[^]/u },
 ];
 
-const RTL = /[\p{Script=Arabic}\p{Script=Hebrew}]/u;
-const LETTER = /\p{L}/u;
 /** Emoji joiners and variation selectors have no use in a monochrome font. */
 const IGNORED = /[‍︎️\u{1f3fb}-\u{1f3ff}]/gu;
 
@@ -106,44 +105,59 @@ export class Fonts {
   }
 
   /**
-   * Splits one line into runs that each have a font able to draw them, for
-   * baking into page content. Right-to-left lines get their runs reordered;
-   * full bidirectional layout is not attempted.
+   * Splits one line into runs, in visual order, that each have a font able to
+   * draw them. For baking into page content or a custom field appearance.
    */
   async runs(line: string, family: FontFamily, fieldName: string): Promise<Run[]> {
     const primary = await this.standard(family);
-    const runs: Run[] = [];
-    const push = (text: string, font: PDFFont) => {
-      const last = runs[runs.length - 1];
-      if (last?.font === font) last.text += text;
-      else runs.push({ text, font: this.use(font) });
+    const text = line.replace(IGNORED, "");
+    const levels = levelsOf(text);
+    const logical: Leveled<PDFFont>[] = [];
+    const push = (ch: string, font: PDFFont, level: number) => {
+      const last = logical[logical.length - 1];
+      if (last?.key === font && last.level === level) last.text += ch;
+      else logical.push({ text: ch, level, key: this.use(font) });
     };
     let previous: Embedded | null = null;
-    let firstLetter = "";
-    for (const ch of line.replace(IGNORED, "")) {
+    for (const [i, ch] of [...text].entries()) {
       const code = ch.codePointAt(0)!;
-      if (!firstLetter && LETTER.test(ch)) firstLetter = ch;
       // Spaces stay with the surrounding script so words are not split apart.
       if (ch === " " && previous?.chars.has(code)) {
-        push(ch, previous.font);
+        push(ch, previous.font, levels[i]);
         continue;
       }
       if (primary.chars.has(code)) {
         previous = primary;
-        push(ch, primary.font);
+        push(ch, primary.font, levels[i]);
         continue;
       }
       const found = await this.findFallback(ch, true);
       if (found) {
         previous = found.entry;
-        push(ch, found.entry.font);
+        push(ch, found.entry.font, levels[i]);
       } else {
         this.warnings.add(`"${fieldName}": no bundled font can draw "${ch}", so it became "?".`);
-        push("?", primary.font);
+        push("?", primary.font, levels[i]);
       }
     }
-    if (!runs.length) runs.push({ text: "", font: this.use(primary.font) });
-    return RTL.test(firstLetter) ? runs.reverse() : runs;
+    if (!logical.length) return [{ text: "", font: this.use(primary.font) }];
+    return visualOrder(logical).map((run) => ({ text: run.text, font: run.key }));
+  }
+
+  /** Whether one field font cannot show all of `text` (or would not order it). */
+  async needsRuns(text: string, family: FontFamily): Promise<boolean> {
+    if (!this.load) return false;
+    const primary = await this.standard(family);
+    const plain = [...text.replace(IGNORED, "").replace(/[\n\r\t]/g, "")];
+    const missing = plain.filter((ch) => !primary.chars.has(ch.codePointAt(0)!));
+    if (!missing.length) return false;
+    // Mixed direction text needs reordering even when one font covers it.
+    if (levelsOf(plain.join("")).some((level) => level > 0) && plain.some((c) => /[A-Za-z0-9]/.test(c))) return true;
+    for (const ch of missing) {
+      const found = await this.findFallback(ch, false);
+      if (found && plain.every((c) => found.entry.chars.has(c.codePointAt(0)!))) return false;
+    }
+    return true;
   }
 
   /**
@@ -168,7 +182,7 @@ export class Fonts {
       if (!best || covered > best.covered) best = { entry: found.entry, covered, shaped: found.candidate.shaped };
     }
     if (!best || best.covered < plain.length) {
-      this.warnings.add(`"${fieldName}": some characters may not display, as one field can only use one font.`);
+      this.warnings.add(`"${fieldName}": mixed scripts display correctly now, but may not after editing in another viewer.`);
     }
     if (best?.shaped) {
       this.warnings.add(`"${fieldName}": viewers may not display newly typed text correctly in this script.`);
