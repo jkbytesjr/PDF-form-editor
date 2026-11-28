@@ -3,11 +3,49 @@
 Create, edit, fill and export PDF forms entirely in the browser. No backend:
 files never leave the machine.
 
+**Use it here: <https://pdf-form-editor-one.vercel.app>**
+
+![Welcome page](docs/screenshots/1-welcome.png)
+
+## How to use
+
+Nothing to install or sign up for.
+
+1. Open <https://pdf-form-editor-one.vercel.app>.
+2. Upload a PDF (or drop one onto the page), start with a blank document, or open
+   a saved `.json` template.
+3. In **Design** mode, pick a field from the **Forms** toolbar, or an object from
+   **Insert**, then click or drag on the page.
+4. Select it to change its name, format, options and appearance in the panel on
+   the right.
+5. Switch to **Fill & Preview** to type, tick, choose and sign.
+6. Download with **Fillable PDF** (can still be filled in) or **Flattened PDF**
+   (cannot be edited). **Save JSON** keeps the layout to reuse.
+
+Handy shortcuts: Ctrl/Cmd+Z undo, Shift+Ctrl/Cmd+Z redo, Ctrl/Cmd+C, V and D to
+copy, paste and duplicate, arrow keys to nudge, Alt to turn off snapping.
+
+## Screenshots
+
+### Design a form
+![Design mode with a field selected and its properties](docs/screenshots/2-design.png)
+
+### Insert objects
+![Insert toolbar with the shapes menu open](docs/screenshots/3-insert.png)
+
+### Fill it in
+![Fill and preview mode with a completed form](docs/screenshots/4-fill.png)
+
+### Sign
+![Signature dialog with a typed signature](docs/screenshots/5-signature.png)
+
+The details shown in these screenshots are made up.
+
 Next.js (App Router, static export), TypeScript, Tailwind CSS, Zustand,
 `pdfjs-dist` (rendering) and `@cantoo/pdf-lib` (a maintained fork of `pdf-lib`
 with the same API, used for decryption and append-only saves).
 
-## Run
+## Run it yourself
 
 ```bash
 npm install     # also copies the PDF.js worker and fonts into public/

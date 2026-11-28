@@ -5,7 +5,6 @@ import {
   FileJson,
   FilePlus2,
   FileUp,
-  Moon,
   PanelLeft,
   PanelRight,
   PenTool,
@@ -13,7 +12,6 @@ import {
   Save,
   SquarePen,
   Stamp,
-  Sun,
   Undo2,
   type LucideIcon,
 } from "lucide-react";
@@ -21,16 +19,8 @@ import { useRef, useState, type RefObject } from "react";
 import { exportPdf, openFile, saveProject } from "@/lib/actions";
 import { clearSession } from "@/lib/autosave";
 import { useFormStore } from "@/store/useFormStore";
+import ThemeToggle from "./ThemeToggle";
 import { button, panel, primaryButton } from "./ui";
-
-function toggleTheme() {
-  const dark = document.documentElement.classList.toggle("dark");
-  try {
-    localStorage.setItem("theme", dark ? "dark" : "light");
-  } catch {
-    // Storage can be unavailable (private mode); the toggle still works.
-  }
-}
 
 function newDocument() {
   const { fields, savedFields, closeDocument } = useFormStore.getState();
@@ -166,10 +156,7 @@ export default function Header({ drawer, onDrawer }: { drawer: Drawer; onDrawer:
           <input type="checkbox" checked={locked} onChange={(e) => setLocked(e.target.checked)} />
           password
         </label>
-        <button className={button} aria-label="Toggle light or dark theme" onClick={toggleTheme}>
-          <Sun size={14} className="hidden dark:block" />
-          <Moon size={14} className="dark:hidden" />
-        </button>
+        <ThemeToggle />
       </div>
     </header>
   );

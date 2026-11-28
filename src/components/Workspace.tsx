@@ -5,7 +5,6 @@ import { Minus, Plus } from "lucide-react";
 import { useEffect, useRef } from "react";
 import { displaySize } from "@/lib/coords";
 import { MAX_ZOOM, MIN_ZOOM, useFormStore } from "@/store/useFormStore";
-import NewDocument from "./NewDocument";
 import PageView from "./PageView";
 import { button } from "./ui";
 
@@ -58,13 +57,7 @@ export default function Workspace({ pdf }: { pdf: PDFDocumentProxy | null }) {
     useFormStore.getState().setZoom(Math.min(1, fit));
   }, [document]);
 
-  if (!document) {
-    return (
-      <main className="flex min-w-0 flex-1 overflow-auto">
-        <NewDocument />
-      </main>
-    );
-  }
+  if (!document) return null;
 
   return (
     <main className="relative flex min-w-0 flex-1 flex-col">

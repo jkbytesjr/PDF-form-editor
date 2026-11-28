@@ -13,6 +13,7 @@ import SignatureModal from "./SignatureModal";
 import { useAutosave } from "./useAutosave";
 import { usePdf } from "./usePdf";
 import { useShortcuts } from "./useShortcuts";
+import Welcome from "./Welcome";
 import Workspace from "./Workspace";
 
 const hasFiles = (e: DragEvent) => e.dataTransfer.types.includes("Files");
@@ -65,13 +66,19 @@ export default function Editor() {
         if (file) void openFile(file);
       }}
     >
-      <Header drawer={drawer} onDrawer={setDrawer} />
-      <Ribbon />
-      <div className="relative flex min-h-0 flex-1">
-        <Sidebar pdf={pdf} className={`left-0 ${side("fields")}`} />
-        <Workspace pdf={pdf} />
-        <Inspector className={`right-0 ${side("properties")} lg:block`} />
-      </div>
+      {document ? (
+        <>
+          <Header drawer={drawer} onDrawer={setDrawer} />
+          <Ribbon />
+          <div className="relative flex min-h-0 flex-1">
+            <Sidebar pdf={pdf} className={`left-0 ${side("fields")}`} />
+            <Workspace pdf={pdf} />
+            <Inspector className={`right-0 ${side("properties")} lg:block`} />
+          </div>
+        </>
+      ) : (
+        <Welcome />
+      )}
       {dropping && (
         <div className="pointer-events-none absolute inset-2 z-40 grid place-items-center rounded-xl border-4 border-dashed border-indigo-500 bg-indigo-500/10 text-sm font-semibold text-indigo-600">
           Drop to open
