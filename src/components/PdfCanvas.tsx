@@ -23,7 +23,7 @@ export default function PdfCanvas({ pdf, pageIndex, scale }: Props) {
     if (!canvas) return;
     const observer = new IntersectionObserver(
       ([entry]) => setVisible(entry.isIntersecting),
-      { rootMargin: "600px" },
+      { root: canvas.closest("[data-scroller]"), rootMargin: "600px" },
     );
     observer.observe(canvas);
     return () => observer.disconnect();

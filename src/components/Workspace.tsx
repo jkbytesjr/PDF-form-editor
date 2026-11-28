@@ -73,7 +73,7 @@ export default function Workspace({ pdf }: { pdf: PDFDocumentProxy | null }) {
           Click a page to place the field. Esc cancels.
         </p>
       )}
-      <div ref={scroller} onScroll={onScroll} className="flex-1 overflow-auto">
+      <div ref={scroller} data-scroller onScroll={onScroll} className="flex-1 overflow-auto">
         <div className="flex w-max min-w-full flex-col gap-6 p-6 pb-20">
           {pdf ? (
             document.pages.map((geometry, i) => (

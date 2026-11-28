@@ -72,7 +72,7 @@ export default function Header({ drawer, onDrawer }: { drawer: Drawer; onDrawer:
     <header className={`flex flex-wrap items-center gap-x-4 gap-y-2 border-b px-3 py-2 ${panel}`}>
       <div className="flex items-center gap-1.5">
         <button
-          className={`${button} md:hidden`}
+          className={`${button} lg:hidden`}
           aria-label="Fields and pages"
           aria-pressed={drawer === "fields"}
           onClick={() => onDrawer(drawer === "fields" ? null : "fields")}
@@ -80,7 +80,7 @@ export default function Header({ drawer, onDrawer }: { drawer: Drawer; onDrawer:
           <PanelLeft size={14} />
         </button>
         <button
-          className={`${button} md:hidden`}
+          className={`${button} lg:hidden`}
           aria-label="Field properties"
           aria-pressed={drawer === "properties"}
           onClick={() => onDrawer(drawer === "properties" ? null : "properties")}

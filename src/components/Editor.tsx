@@ -25,7 +25,7 @@ export default function Editor() {
   // On narrow screens the side panels open over the page, one at a time.
   const [drawer, setDrawer] = useState<Drawer>(null);
   const side = (which: Drawer) =>
-    `${drawer === which ? "flex absolute inset-y-0 z-40 shadow-2xl" : "hidden"} md:static md:flex md:shadow-none`;
+    `${drawer === which ? "flex absolute inset-y-0 z-40 shadow-2xl" : "hidden"} lg:static lg:flex lg:shadow-none`;
 
   // Choosing a field type means the next tap should land on the page.
   useEffect(
@@ -68,7 +68,7 @@ export default function Editor() {
       <div className="relative flex min-h-0 flex-1">
         <Sidebar pdf={pdf} className={`left-0 ${side("fields")}`} />
         <Workspace pdf={pdf} />
-        <Inspector className={`right-0 ${side("properties")} md:block`} />
+        <Inspector className={`right-0 ${side("properties")} lg:block`} />
       </div>
       {dropping && (
         <div className="pointer-events-none absolute inset-2 z-40 grid place-items-center rounded-xl border-4 border-dashed border-indigo-500 bg-indigo-500/10 text-sm font-semibold text-indigo-600">

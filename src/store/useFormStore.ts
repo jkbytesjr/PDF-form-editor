@@ -84,11 +84,14 @@ function cloneFields(sources: FormField[], existing: FormField[], page?: number,
   });
 }
 
+/** One instance for both: "unsaved" is detected by identity. */
+const NO_FIELDS: FormField[] = [];
+
 export const useFormStore = create<FormState>()(
   withHistory<"fields", FormField[], FormState>("fields", (set, get) => ({
     document: null,
-    fields: [],
-    savedFields: [],
+    fields: NO_FIELDS,
+    savedFields: NO_FIELDS,
     selectedIds: [],
     clipboard: [],
     mode: "design",
@@ -116,8 +119,7 @@ export const useFormStore = create<FormState>()(
       get().clearHistory();
     },
     closeDocument() {
-      const fields: FormField[] = [];
-      set({ document: null, fields, savedFields: fields, selectedIds: [], mode: "design", activeTool: null });
+      set({ document: null, fields: NO_FIELDS, savedFields: NO_FIELDS, selectedIds: [], mode: "design", activeTool: null });
       get().clearHistory();
     },
     setLocked(locked) {

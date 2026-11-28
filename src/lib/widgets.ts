@@ -85,10 +85,27 @@ export function readSignatureMemo(widget: PDFDict): SignatureMemo | null {
   try {
     const stream = widget.lookup(name(SIGNATURE_KEY));
     if (!(stream instanceof PDFRawStream)) return null;
-    const memo = JSON.parse(new TextDecoder().decode(decodePDFRawStream(stream).decode())) as SignatureMemo;
-    const valid = typeof memo.defaultValue === "string" && memo.defaultValue.startsWith("data:image/png;base64,");
-    return valid ? memo : null;
+    return checkMemo(JSON.parse(new TextDecoder().decode(decodePDFRawStream(stream).decode())));
   } catch {
     return null;
   }
+}
+
+/** The memo comes from an arbitrary file, so every property is checked. */
+function checkMemo(raw: unknown): SignatureMemo | null {
+  const memo = (typeof raw === "object" && raw !== null ? raw : {}) as Record<string, unknown>;
+  const text = (v: unknown) => (typeof v === "string" ? v : "");
+  const hex = <T>(v: unknown, fallback: T) => (typeof v === "string" && /^#[0-9a-f]{6}$/i.test(v) ? v : fallback);
+  const image = text(memo.defaultValue);
+  if (!image.startsWith("data:image/png;base64,")) return null;
+  return {
+    defaultValue: image,
+    name: text(memo.name) || "signature",
+    placeholder: text(memo.placeholder),
+    required: memo.required === true,
+    readOnly: memo.readOnly === true,
+    textColor: hex(memo.textColor, "#111111"),
+    borderColor: hex(memo.borderColor, null),
+    backgroundColor: hex(memo.backgroundColor, null),
+  };
 }
